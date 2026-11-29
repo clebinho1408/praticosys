@@ -3,9 +3,10 @@ import { getDb, json, error, parseBody, ensurePortugueseSchema } from '../_db.js
 import { users } from '../../db/schema.js';
 import { eq, sql } from 'drizzle-orm';
 import { createBackup } from '../_backup.js';
-import { consumeAuthAttempt } from '../_auth-security.js';
+import { consumeAuthAttempt, writeSecurityEvent } from '../_auth-security.js';
 import { BodyError } from '../_request-body.js';
 import { consumeOtpSession } from '../_session-issuance.js';
+import { buildSessionCookieHeader, isHttpsRequest } from '../_session-cookie.js';
 
 const MAX_ATTEMPTS = 5;
 
@@ -33,7 +34,11 @@ export const onRequestPost: PagesFunction<{ DATABASE_URL: string }> = async (con
     const body = await parseBody<{ userId: string; code: string }>(request);
     const { userId, code } = body;
     if (typeof userId !== 'string' || typeof code !== 'string' || !userId || !/^\d{6}$/.test(code)) return error('userId e code são obrigatórios', 400);
-    if (!await consumeAuthAttempt(db, request.headers.get('CF-Connecting-IP') ?? 'unknown', userId, 'otp')) return error('Muitas tentativas. Tente novamente em até 10 minutos.', 429);
+    const network = request.headers.get('CF-Connecting-IP') ?? 'unknown';
+    if (!await consumeAuthAttempt(db, network, userId, 'otp')) {
+      await writeSecurityEvent(db, { action: 'OTP_RATE_LIMIT', route: 'verify-otp', status: 429, actorId: userId, network });
+      return error('Muitas tentativas. Tente novamente em até 10 minutos.', 429);
+    }
 
     const inputHash = await hashCode(code.trim());
 
@@ -51,6 +56,7 @@ export const onRequestPost: PagesFunction<{ DATABASE_URL: string }> = async (con
           END
         WHERE usuario_id = ${userId} AND usado = false AND expira_em > NOW()
       `);
+      await writeSecurityEvent(db, { action: 'OTP_FAILED', route: 'verify-otp', status: 401, actorId: userId, network });
       return error('Código inválido, expirado ou tentativas esgotadas. Faça login novamente.', 401);
     }
 
@@ -59,7 +65,10 @@ export const onRequestPost: PagesFunction<{ DATABASE_URL: string }> = async (con
       context.waitUntil(createBackup(db, 'auto').catch(() => {}));
     }
     const { password: _p, ...safe } = result[0] as any;
-    return json({ ...safe, sessionToken });
+    const response = json(safe);
+    response.headers.set('Set-Cookie', buildSessionCookieHeader(sessionToken, isHttpsRequest(request.headers, request.url)));
+    response.headers.set('Cache-Control', 'no-store');
+    return response;
   } catch (e: any) {
     if (e instanceof BodyError) return error(e.message, e.status);
     return error('Não foi possível concluir a autenticação.', 503);

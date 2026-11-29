@@ -1,7 +1,17 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { api, ApiRequestError } from './api';
-import { AUTH_STORAGE_KEY, EMPTY_AUTH, authenticatedState, parseSavedAuth } from './authStorage';
+import { api, ApiRequestError, PRATICOSYS_SYNC_CHANNEL } from './api';
+import { clearLegacyAuthStorage, EMPTY_AUTH, authenticatedState } from './authStorage';
 import type { User } from '../types';
+
+function broadcastAuthChange() {
+  try {
+    if (typeof BroadcastChannel !== 'undefined') {
+      const ch = new BroadcastChannel(PRATICOSYS_SYNC_CHANNEL);
+      ch.postMessage({ type: 'auth-changed' });
+      ch.close();
+    }
+  } catch {}
+}
 
 export function useAuthSession() {
   const [auth, setAuth] = useState(EMPTY_AUTH);
@@ -11,6 +21,7 @@ export function useAuthSession() {
   const retry = useCallback(() => setAttempt(value => value + 1), []);
 
   useEffect(() => {
+    clearLegacyAuthStorage();
     const current = ++generation.current;
     const controller = new AbortController();
     let timeout: ReturnType<typeof setTimeout> | undefined;
@@ -18,19 +29,10 @@ export function useAuthSession() {
     setAuth(EMPTY_AUTH);
     const restore = async () => {
       try {
-        const raw = localStorage.getItem(AUTH_STORAGE_KEY);
-        const saved = parseSavedAuth(raw);
-        if (!saved.token) {
-          if (raw) localStorage.removeItem(AUTH_STORAGE_KEY);
-          if (current === generation.current) setStatus('ready');
-          return;
-        }
         timeout = setTimeout(() => controller.abort(), 12_000);
         const user = await api.getSession(controller.signal);
         if (current !== generation.current || controller.signal.aborted) return;
-        const restored = authenticatedState(user, saved.token);
-        localStorage.setItem(AUTH_STORAGE_KEY, JSON.stringify(restored));
-        setAuth(restored);
+        setAuth(authenticatedState(user));
         setStatus('ready');
       } catch (error) {
         if (current !== generation.current) return;
@@ -38,8 +40,6 @@ export function useAuthSession() {
           setAuth(EMPTY_AUTH);
           setStatus('ready');
         } else {
-          // Offline, timeout and 5xx are not proof of an expired session.
-          // Keep the saved token, but do not expose protected data until verified.
           setStatus('unavailable');
         }
       } finally {
@@ -57,45 +57,47 @@ export function useAuthSession() {
   useEffect(() => {
     const expired = () => {
       ++generation.current;
+      clearLegacyAuthStorage();
       setAuth(EMPTY_AUTH);
       setStatus('ready');
-    };
-    const changed = (event: StorageEvent) => {
-      if (event.key === AUTH_STORAGE_KEY || event.key === null) retry();
     };
     const online = () => {
       if (status === 'unavailable') retry();
     };
+    let ch: BroadcastChannel | null = null;
+    try {
+      if (typeof BroadcastChannel !== 'undefined') {
+        ch = new BroadcastChannel(PRATICOSYS_SYNC_CHANNEL);
+        ch.onmessage = (event) => {
+          if (event.data?.type === 'auth-changed') retry();
+        };
+      }
+    } catch {}
     window.addEventListener('praticosys:session-expired', expired);
-    window.addEventListener('storage', changed);
     window.addEventListener('online', online);
     return () => {
       window.removeEventListener('praticosys:session-expired', expired);
-      window.removeEventListener('storage', changed);
       window.removeEventListener('online', online);
+      try { ch?.close(); } catch {}
     };
   }, [retry, status]);
 
-  const handleLogin = (userWithToken: User & { sessionToken?: string }) => {
-    const { sessionToken, ...user } = userWithToken;
-    const next = authenticatedState(user, sessionToken ?? '');
-    // Fail explicitly if the browser refuses persistence, rather than pretending
-    // the login was saved while API calls cannot read its token.
-    localStorage.setItem(AUTH_STORAGE_KEY, JSON.stringify(next));
+  const handleLogin = (userWithOptionalToken: User & { sessionToken?: string }) => {
+    const { sessionToken: _ignored, ...user } = userWithOptionalToken;
+    clearLegacyAuthStorage();
     ++generation.current;
-    setAuth(next);
+    setAuth(authenticatedState(user));
     setStatus('ready');
+    broadcastAuthChange();
   };
 
   const handleLogout = () => {
-    // Capture the current bearer before clearing it. Never wait for a slow/offline
-    // server to finish before removing local access.
     const pending = api.logout();
-    localStorage.removeItem(AUTH_STORAGE_KEY);
+    clearLegacyAuthStorage();
     ++generation.current;
     setAuth(EMPTY_AUTH);
     setStatus('ready');
-    // A failed remote revocation is visible, but must not restore local access.
+    broadcastAuthChange();
     void pending.catch(() => {
       window.alert('Você saiu deste aparelho, mas não foi possível confirmar o encerramento no servidor. A sessão continuará sujeita à expiração normal.');
     });

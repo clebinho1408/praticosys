@@ -7,6 +7,7 @@ import { eq } from 'drizzle-orm';
 import { examinerCoversRequest } from './_cfc-interest.js';
 import { isExaminerEligibleForSchool } from './_school-rotation.js';
 import { maskCpf } from '../db/pii-crypto.js';
+import { validateMutationPayload } from './_input-validation.js';
 
 export class AccessDenied extends Error {
   constructor(public status = 403, message = 'Acesso negado para esta operação.') { super(message); }
@@ -310,9 +311,14 @@ export async function accessPolicy(db: any, schema: any, user: any) {
       if (staff) return; // Fine-grained confirmed/extra/state rules remain in the handlers.
       if (route === 'banca-results') {
         if (user.role !== 'EXAMINER') throw new AccessDenied();
-        const assigned = g.schedules.some((s: any) => s.id === next.scheduleId && s.examinerIds?.includes(user.examinerId)) ||
-          [...g.requests, ...g.slots].some((r: any) => r.id === next.scheduleId && r.schoolId === next.schoolId && r.examinerId === user.examinerId);
-        if (!next.scheduleId || !assigned) throw new AccessDenied();
+        const isAssignedSchedule = g.schedules.some((s: any) => s.id === next.scheduleId && s.examinerIds?.includes(user.examinerId));
+        const schoolMatchesSchedule = isAssignedSchedule && (
+          [...g.requests, ...g.slots].some((r: any) => r.scheduleId === next.scheduleId && (r.schoolId ?? 'CNH_BRASIL') === next.schoolId) ||
+          g.schedules.some((s: any) => s.id === next.scheduleId && recordModule(s) === next.schoolId)
+        );
+        const assignedDirect = [...g.requests, ...g.slots].some((r: any) =>
+          r.id === next.scheduleId && r.schoolId === next.schoolId && r.examinerId === user.examinerId);
+        if (!next.scheduleId || (!schoolMatchesSchedule && !assignedDirect)) throw new AccessDenied();
         return;
       }
       if (user.role === 'EXAMINER') {
@@ -334,6 +340,9 @@ export async function accessPolicy(db: any, schema: any, user: any) {
         }
       } else if (user.role === 'INSTRUCTOR') {
         if (route !== 'requests' || recordModule(next) !== 'CNH_BRASIL' || method === 'DELETE') throw new AccessDenied();
+        if (method === 'PUT' && ['DONE', 'WAITING_RESULT'].includes(current?.status)) {
+          throw new AccessDenied(403, 'Não é permitido alterar solicitações já finalizadas.');
+        }
         if (Object.keys(body).some(k => ['result', 'examHistory', 'examinerId', 'scheduleId', 'scheduledDate', 'scheduledTime', 'scheduledCategory', 'modulo', 'source'].includes(k) &&
           body[k] !== current?.[k] && !(method === 'POST' && ['modulo', 'source'].includes(k)))) throw new AccessDenied();
         if (method === 'POST' && !['IN_ANALYSIS', 'WAITING_SCHEDULING'].includes(body.status)) throw new AccessDenied();
@@ -389,5 +398,7 @@ export function sanitizeMutation(route: string, body: any, schema: any) {
   if (route === 'instructors' && Array.isArray(result.vehicles)) {
     result.vehicles = result.vehicles.map((v: any) => pickFields(v, vehicleFields));
   }
+  const validationErr = validateMutationPayload(route, result);
+  if (validationErr) throw new AccessDenied(400, validationErr);
   return result;
 }

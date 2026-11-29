@@ -40,14 +40,6 @@ export const ForcePasswordChangeModal: React.FC<Props> = ({ user, onSuccess }) =
 
     try {
       await api.changeOwnPassword(password);
-
-      // Atualiza o localStorage para não exibir o modal novamente
-      const savedAuth = localStorage.getItem('praticosys_auth');
-      if (savedAuth) {
-        const authCtx = JSON.parse(savedAuth);
-        if (authCtx.user) authCtx.user.forcePasswordChange = false;
-        localStorage.setItem('praticosys_auth', JSON.stringify(authCtx));
-      }
       onSuccess();
     } catch (err: any) {
       setError(err.message || 'Erro ao alterar a senha. Tente novamente.');

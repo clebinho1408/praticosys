@@ -7,6 +7,7 @@ import { eq, sql } from 'drizzle-orm';
 import { hashPassword, verifyPassword } from '../../_password.js';
 import { validPassword, consumeAuthAttempt } from '../../_auth-security.js';
 import { credentialChange } from '../../_security-transactions.js';
+import { extractSessionAuth } from '../../_session-cookie.js';
 
 export const onRequest: PagesFunction<{ DATABASE_URL: string }> = async (context) => {
   const { request, env, data } = context as any;
@@ -34,14 +35,14 @@ export const onRequest: PagesFunction<{ DATABASE_URL: string }> = async (context
       !(await verifyPassword(body.currentPassword, current.password ?? '')).ok)) return error('Senha atual inválida.', 403);
 
     const hashed = await hashPassword(password);
-    const token = request.headers.get('Authorization')?.slice(7).trim() ?? '';
+    const token = extractSessionAuth(request.headers).token ?? '';
     const updated = await credentialChange(db, users, sessionUserId, { password: hashed, forcePasswordChange: false }, token);
 
     if (!updated.length) return error('Usuário não encontrado.', 404);
 
     const { password: _p, ...safe } = updated[0] as any;
     return json(safe);
-  } catch (e: any) {
-    return error(e.message ?? 'Erro interno', 500);
+  } catch {
+    return error('Não foi possível atualizar a senha.', 500);
   }
 };

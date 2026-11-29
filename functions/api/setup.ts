@@ -5,17 +5,31 @@ import { users } from '../../db/schema.js';
 import { sql } from 'drizzle-orm';
 import { isD1, verifyD1Schema } from '../_d1.js';
 import { hashPassword } from '../_password.js';
-import { validPassword } from '../_auth-security.js';
+import { validPassword, consumeRateLimit, timingSafeEqualStr, writeSecurityEvent } from '../_auth-security.js';
 
 export const onRequestPost: PagesFunction<{ DATABASE_URL: string; SESSION_SECRET?: string }> = async ({ env, request }) => {
-  // Check maintenance authority BEFORE opening a database or running migrations.
-  if (!env.SESSION_SECRET || request.headers.get('Authorization') !== `Bearer ${env.SESSION_SECRET}`) {
-    return error('Provisionamento exige autorização de manutenção.', 401);
-  }
-  const body = await request.json().catch(() => ({})) as any;
-  if (!validPassword(body.initialPassword)) return error('Informe uma senha inicial de 6 a 72 bytes.', 400);
+  const network = request.headers.get('CF-Connecting-IP') ?? 'unknown';
+  let db: any;
   try {
-    const db = getDb(env as any);
+    try { db = getDb(env as any); } catch { db = null; }
+    if (db) {
+      const allowed = await consumeRateLimit(db, [
+        { key: `setup:network:${network}`, maxAttempts: 10 },
+      ]);
+      if (!allowed) {
+        await writeSecurityEvent(db, { action: 'SETUP_RATE_LIMIT', route: 'setup', status: 429, network });
+        return error('Muitas tentativas. Tente novamente em até 10 minutos.', 429);
+      }
+    }
+    const authHeader = request.headers.get('Authorization') ?? '';
+    const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+    if (!env.SESSION_SECRET || !timingSafeEqualStr(token, env.SESSION_SECRET)) {
+      if (db) await writeSecurityEvent(db, { action: 'SETUP_UNAUTHORIZED', route: 'setup', status: 401, network });
+      return error('Provisionamento exige autorização de manutenção.', 401);
+    }
+    const body = await request.json().catch(() => ({})) as any;
+    if (!validPassword(body.initialPassword)) return error('Informe uma senha inicial de 6 a 72 bytes.', 400);
+    db ??= getDb(env as any);
     // D1 is provisioned only by an explicit maintenance command. The public
     // legacy setup endpoint must never mutate/migrate the new database.
     if (isD1(db)) {
@@ -204,6 +218,7 @@ export const onRequestPost: PagesFunction<{ DATABASE_URL: string; SESSION_SECRET
 
     return json({ success: true, message: 'Tabelas criadas e sincronizadas com sucesso!' });
   } catch (e: any) {
-    return error(e.message ?? 'Erro interno', 500);
+    console.error('[setup] erro:', e?.code ?? e?.name ?? 'unexpected');
+    return error('Não foi possível executar o provisionamento.', 500);
   }
 };

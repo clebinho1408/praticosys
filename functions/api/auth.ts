@@ -5,9 +5,10 @@ import { eq, sql } from 'drizzle-orm';
 import { sendOtpEmail } from '../_resend.js';
 import { createBackup } from '../_backup.js';
 import { hashPassword, verifyPassword } from '../_password.js';
-import { consumeAuthAttempt, invalidCredentials } from '../_auth-security.js';
+import { consumeAuthAttempt, invalidCredentials, writeSecurityEvent } from '../_auth-security.js';
 import { BodyError } from '../_request-body.js';
 import { issuePasswordSession, persistOtpChallenge } from '../_session-issuance.js';
+import { buildSessionCookieHeader, isHttpsRequest } from '../_session-cookie.js';
 
 function generateCode(): string {
   const arr = new Uint32Array(1);
@@ -77,14 +78,17 @@ export const onRequestPost: PagesFunction<{ DATABASE_URL: string; RESEND_API_KEY
     const body = await parseBody<{ login: string; password: string }>(request);
     const { login, password } = body;
     if (typeof login !== 'string' || typeof password !== 'string' || !login || !password || login.length > 200 || password.length > 200) return error('Login e senha são obrigatórios', 400);
+    const network = request.headers.get('CF-Connecting-IP') ?? 'unknown';
     // CF-Connecting-IP is overwritten by Cloudflare on Pages; never X-Forwarded-For.
-    if (!await consumeAuthAttempt(db, request.headers.get('CF-Connecting-IP') ?? 'unknown', login)) {
+    if (!await consumeAuthAttempt(db, network, login)) {
+      await writeSecurityEvent(db, { action: 'LOGIN_RATE_LIMIT', route: 'auth', status: 429, network });
       return error('Muitas tentativas. Tente novamente em até 10 minutos.', 429);
     }
 
     const result = await db.select().from(users).where(eq(users.login, login));
     if (result.length === 0) {
       await hashPassword(password); // comparable cost without exposing account existence
+      await writeSecurityEvent(db, { action: 'LOGIN_FAILED', route: 'auth', status: 401, network });
       return error(invalidCredentials, 401);
     }
 
@@ -92,13 +96,17 @@ export const onRequestPost: PagesFunction<{ DATABASE_URL: string; RESEND_API_KEY
 
     if (typeof user.password !== 'string' || !user.password.trim()) {
       await hashPassword(password);
+      await writeSecurityEvent(db, { action: 'LOGIN_FAILED', route: 'auth', status: 401, actorId: user.id, network });
       return error(invalidCredentials, 401);
     }
 
     // Verifica senha (suporta migração transparente de texto puro → bcrypt)
     if (user.password) {
       const check = await verifyPassword(password, user.password);
-      if (!check.ok) return error(invalidCredentials, 401);
+      if (!check.ok) {
+        await writeSecurityEvent(db, { action: 'LOGIN_FAILED', route: 'auth', status: 401, actorId: user.id, actorRole: user.role, network });
+        return error(invalidCredentials, 401);
+      }
       if (check.needsRehash && check.hash) {
         // Re-criptografa silenciosamente (migração de senha legada)
         await db.update(users).set({ password: check.hash }).where(sql`${users.id} = ${user.id} AND ${users.password} = ${user.password}`);
@@ -125,7 +133,10 @@ export const onRequestPost: PagesFunction<{ DATABASE_URL: string; RESEND_API_KEY
       context.waitUntil(createBackup(db, 'auto').catch(() => {}));
     }
     const { password: _p, ...safe } = user as any;
-    return json({ ...safe, sessionToken });
+    const response = json(safe);
+    response.headers.set('Set-Cookie', buildSessionCookieHeader(sessionToken, isHttpsRequest(request.headers, request.url)));
+    response.headers.set('Cache-Control', 'no-store');
+    return response;
   } catch (e: any) {
     if (e instanceof BodyError) return error(e.message, e.status);
     return error('Não foi possível concluir a autenticação.', 503);

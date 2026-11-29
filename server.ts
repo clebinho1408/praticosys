@@ -19,6 +19,7 @@ async function startServer() {
   await seedInMemoryDefaults();
 
   const serverApp = express();
+  serverApp.set("trust proxy", ["loopback", "linklocal", "uniquelocal"]);
   serverApp.use(apiApp);
 
   if (!isProduction) {

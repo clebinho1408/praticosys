@@ -12,24 +12,6 @@ export class ApiRequestError extends Error {
   }
 }
 
-/** Lê o Bearer token e dados do usuário armazenados no localStorage */
-function getAuthHeaders(): Record<string, string> {
-  try {
-    const raw = localStorage.getItem('praticosys_auth');
-    if (!raw) return {};
-    const auth = JSON.parse(raw);
-    const headers: Record<string, string> = {};
-    if (auth?.token) headers['Authorization'] = `Bearer ${auth.token}`;
-    // auth.user contém os dados do usuário; auth.id/name/role são atalhos legados ausentes
-    const u = auth?.user ?? auth;
-    if (u?.id) headers['X-User-Id'] = u.id;
-    if (u?.name) headers['X-User-Name'] = u.name;
-    if (u?.role) headers['X-User-Role'] = u.role;
-    return headers;
-  } catch {}
-  return {};
-}
-
 const SCHEDULE_SYNC_PREFIXES = [
   '/schools',
   '/schedule-slots',
@@ -62,24 +44,21 @@ function notifyScheduleChange(endpoint: string) {
 }
 
 async function request<T>(endpoint: string, options?: RequestInit): Promise<T> {
-  const authHeaders = getAuthHeaders();
   const response = await fetch(`${API_BASE}${endpoint}`, {
     ...options,
+    credentials: 'include',
     cache: options?.cache ?? 'no-store',
     headers: {
       'Content-Type': 'application/json',
-      ...authHeaders,                // Bearer token em todas as requisições
+      'X-Requested-With': 'PraticoSys',
       ...(options?.headers as Record<string, string> | undefined ?? {}),
     },
   });
 
   if (!response.ok) {
-    // Sessão expirada — limpa estado e redireciona para login
+    // Sessão expirada — limpa estado em memória e redireciona para login
     if (response.status === 401 && endpoint !== '/auth' && endpoint !== '/verify-otp') {
-      // An old in-flight request must not log out a newer login.
-      if (authHeaders.Authorization &&
-          authHeaders.Authorization === getAuthHeaders().Authorization) {
-        localStorage.removeItem('praticosys_auth');
+      if (endpoint !== '/session') {
         window.dispatchEvent(new Event('praticosys:session-expired'));
         window.location.hash = '#/login';
       }

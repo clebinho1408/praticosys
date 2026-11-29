@@ -10,6 +10,11 @@ const { Pool } = pg;
 // um Neon externo, DATA_BASE_NEON mantém a prévia e o ambiente publicado na
 // mesma base de dados. Sem URL configurada, usa PGlite em memória.
 const connectionString = process.env.DATA_BASE_NEON || process.env.DATABASE_URL;
+const isProduction = process.env.NODE_ENV === "production";
+
+if (isProduction && !connectionString) {
+  throw new Error("DATABASE_URL ou DATA_BASE_NEON é obrigatório em produção.");
+}
 
 export const isInMemoryDb = !connectionString;
 export const pool = connectionString ? new Pool({ connectionString }) : null;

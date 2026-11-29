@@ -5,6 +5,8 @@ import * as schema from '../../db/schema.js';
 import { readSessionUser } from '../_session-user.js';
 import { accessPolicy, sanitizeMutation, AccessDenied } from '../_access-policy.js';
 import { readJsonBody, BodyError } from '../_request-body.js';
+import { extractSessionAuth, isSafeMutationFromBrowser } from '../_session-cookie.js';
+import { writeSecurityEvent } from '../_auth-security.js';
 
 const PUBLIC_PATHS = [
   '/api/auth',
@@ -26,15 +28,22 @@ export const onRequest: PagesFunction<{ DATABASE_URL: string }> = async (context
     return next();
   }
 
-  const authHeader = request.headers.get('Authorization');
-  const token = authHeader?.startsWith('Bearer ') ? authHeader.slice(7).trim() : null;
+  const { token, viaCookie } = extractSessionAuth(request.headers);
 
   if (!token) {
     return error('Não autenticado. Faça login novamente.', 401);
   }
 
+  if (viaCookie && !isSafeMutationFromBrowser(request.headers, request.method)) {
+    return error('Origem da requisição não autorizada.', 403);
+  }
+
+  const network = request.headers.get('CF-Connecting-IP') ?? 'unknown';
+  const route = url.pathname.replace(/^\/api\//, '').replace(/\/$/, '');
+
+  let db: any;
   try {
-    const db = getDb(env as any);
+    db = getDb(env as any);
     // Garante schema em português (roda a migração de renomeação na 1ª requisição)
     await ensurePortugueseSchema(db);
     // Garante todas as colunas adicionadas após o schema inicial
@@ -48,13 +57,13 @@ export const onRequest: PagesFunction<{ DATABASE_URL: string }> = async (context
     }
     const user = await readSessionUser(db, schema.users, token);
     if (!user) {
+      await writeSecurityEvent(db, { action: 'SESSION_INVALID', route, status: 401, network });
       return error('Sessão expirada ou inválida. Faça login novamente.', 401);
     }
     // Injeta identidade do usuário para as rotas filhas usarem
     data.sessionUserId = user.id;
     data.sessionUserRole = user.role;
     data.sessionUser = user;
-    const route = url.pathname.replace(/^\/api\//, '').replace(/\/$/, '');
     const body = ['POST', 'PUT', 'PATCH'].includes(request.method) ?
       await readJsonBody(request.clone(), route === 'backups' ? 8_500_000 : 131_072) : {};
     const policy = await accessPolicy(db, schema, user);
@@ -70,7 +79,20 @@ export const onRequest: PagesFunction<{ DATABASE_URL: string }> = async (context
       status: response.status, headers: { ...Object.fromEntries(response.headers), 'Cache-Control': 'no-store' },
     });
   } catch (e: any) {
-    if (e instanceof AccessDenied) return error(e.message, e.status);
+    if (e instanceof AccessDenied) {
+      if (db && (e.status === 401 || e.status === 403)) {
+        await writeSecurityEvent(db, {
+          action: 'ACCESS_DENIED',
+          route,
+          status: e.status,
+          actorId: data?.sessionUserId ?? null,
+          actorRole: data?.sessionUserRole ?? null,
+          network,
+          detail: e.message,
+        });
+      }
+      return error(e.message, e.status);
+    }
     if (e instanceof BodyError) return error(e.message, e.status);
     return error('Não foi possível verificar as permissões. Tente novamente.', 503);
   }

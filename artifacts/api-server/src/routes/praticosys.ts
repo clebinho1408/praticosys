@@ -28,7 +28,7 @@ import {
 import { eq, and, like, or, isNotNull, desc, sql } from "drizzle-orm";
 import crypto from "crypto";
 import { createHash } from "crypto";
-import type { Response } from "express";
+import type { Request, Response } from "express";
 import { sendOtpEmail } from "../../../../functions/_resend.js";
 // The Pages Functions and Express server intentionally share this compatibility
 // layer. It lives outside this package so the production bundle uses the same
@@ -45,11 +45,39 @@ import { schoolYardsValidation } from "../../../../functions/_school-yards.js";
 import { readSessionUser } from "../../../../functions/_session-user.js";
 // @ts-ignore Shared server-only integration for Express and Cloudflare.
 import { lookupCpf, consumeCpfQuota, cpfSettingError } from "../../../../functions/_cpf-lookup.js";
-import { consumeAuthAttempt, invalidCredentials, validPassword } from "../../../../functions/_auth-security.js";
+import {
+  consumeAuthAttempt,
+  consumeRateLimit,
+  invalidCredentials,
+  timingSafeEqualStr,
+  validPassword,
+  writeSecurityEvent,
+} from "../../../../functions/_auth-security.js";
+import { normalizeAndValidatePlate } from "../../../../functions/_input-validation.js";
+import {
+  buildClearSessionCookieHeader,
+  buildSessionCookieHeader,
+  extractSessionAuth,
+  isHttpsRequest,
+  isSafeMutationFromBrowser,
+} from "../../../../functions/_session-cookie.js";
 import { credentialChange, operationalCleanup } from "../../../../functions/_security-transactions.js";
 import { issuePasswordSession, persistOtpChallenge, consumeOtpSession } from "../../../../functions/_session-issuance.js";
 // @ts-ignore Shared Web Crypto PII encryption helper outside rootDir.
 import { computeCpfHmac, decryptInstructorPiiSafe, decryptRequestPiiSafe, encryptInstructorPii, encryptRequestPii, maskAuditDetails, maskCpf } from "../../../../db/pii-crypto.js";
+
+function expressHeaders(req: Request) {
+  return {
+    get(name: string) {
+      const value = req.headers[name.toLowerCase()];
+      return Array.isArray(value) ? value.join("; ") : value ?? null;
+    },
+  };
+}
+
+function expressNetwork(req: Request): string {
+  return req.ip || req.socket.remoteAddress || "unknown";
+}
 
 function hashCode(code: string): string {
   return createHash('sha256').update(code).digest('hex');
@@ -151,13 +179,15 @@ router.post("/auth", async (req, res) => {
     if (typeof login !== 'string' || typeof password !== 'string' || !login || !password || login.length > 200 || password.length > 200) {
       return res.status(400).json({ error: "Login e senha são obrigatórios" });
     }
-    // Express does not trust client-supplied proxy headers.
-    if (!await consumeAuthAttempt(db, req.socket.remoteAddress ?? 'unknown', login)) {
+    const network = expressNetwork(req);
+    if (!await consumeAuthAttempt(db, network, login)) {
+      await writeSecurityEvent(db, { action: "LOGIN_RATE_LIMIT", route: "auth", status: 429, network });
       return res.status(429).json({ error: "Muitas tentativas. Tente novamente em até 10 minutos." });
     }
     const result = await db.select().from(users).where(eq(users.login, login));
     if (result.length === 0) {
       await hashPassword(password);
+      await writeSecurityEvent(db, { action: "LOGIN_FAILED", route: "auth", status: 401, network });
       return res.status(401).json({ error: invalidCredentials });
     }
     const user = result[0] as any;
@@ -189,13 +219,17 @@ router.post("/auth", async (req, res) => {
 
     if (typeof user.password !== 'string' || !user.password.trim()) {
       await hashPassword(password);
+      await writeSecurityEvent(db, { action: "LOGIN_FAILED", route: "auth", status: 401, actorId: user.id, network });
       return res.status(401).json({ error: invalidCredentials });
     }
 
     // Verifica senha (suporta migração transparente de texto puro → bcrypt)
     if (user.password) {
       const check = await verifyPassword(password, user.password);
-      if (!check.ok) return res.status(401).json({ error: invalidCredentials });
+      if (!check.ok) {
+        await writeSecurityEvent(db, { action: "LOGIN_FAILED", route: "auth", status: 401, actorId: user.id, actorRole: user.role, network });
+        return res.status(401).json({ error: invalidCredentials });
+      }
       if (check.needsRehash && check.hash) {
         // Re-criptografa silenciosamente (migração de senha legada)
         await db.update(users).set({ password: check.hash }).where(sql`${users.id} = ${user.id} AND ${users.password} = ${user.password}`);
@@ -222,7 +256,10 @@ router.post("/auth", async (req, res) => {
     if (!sessionToken) return res.status(401).json({ error: invalidCredentials });
     if (user.role === "ADMIN") triggerAutoBackup();
     const { password: _p, ...safe } = user as any;
-    return res.status(200).json({ ...safe, sessionToken });
+    const isHttps = req.secure || isHttpsRequest(expressHeaders(req));
+    res.setHeader("Set-Cookie", buildSessionCookieHeader(sessionToken, isHttps));
+    res.setHeader("Cache-Control", "no-store");
+    return res.status(200).json(safe);
   } catch (err: any) {
     return res.status(503).json({ error: "Não foi possível concluir a autenticação." });
   }
@@ -230,11 +267,13 @@ router.post("/auth", async (req, res) => {
 
 router.get("/session", async (req, res): Promise<void> => {
   res.setHeader("Cache-Control", "no-store");
-  res.setHeader("Vary", "Authorization");
+  res.setHeader("Vary", "Cookie, Authorization");
+  const isHttps = req.secure || isHttpsRequest(expressHeaders(req));
   try {
-    const token = req.headers.authorization?.replace(/^Bearer\s+/i, "").trim() || null;
+    const { token } = extractSessionAuth(expressHeaders(req));
     const user = await readSessionUser(db, users, token);
     if (!user) {
+      res.setHeader("Set-Cookie", buildClearSessionCookieHeader(isHttps));
       res.status(401).json({ error: "Sessão expirada ou inválida. Faça login novamente." });
       return;
     }
@@ -246,11 +285,17 @@ router.get("/session", async (req, res): Promise<void> => {
 
 // Logout — invalida sessão no servidor
 router.delete("/session", async (req, res) => {
+  const isHttps = req.secure || isHttpsRequest(expressHeaders(req));
   try {
-    const token = req.headers.authorization?.replace(/^Bearer\s+/i, "").trim();
+    const headers = expressHeaders(req);
+    const { token, viaCookie } = extractSessionAuth(headers);
+    if (viaCookie && !isSafeMutationFromBrowser(headers, req.method)) {
+      return res.status(403).json({ error: "Origem da requisição não autorizada." });
+    }
     if (token) {
       await db.execute(sql`DELETE FROM sessoes WHERE id = ${token}`);
     }
+    res.setHeader("Set-Cookie", buildClearSessionCookieHeader(isHttps));
     return res.json({ success: true });
   } catch { return res.status(503).json({ error: "Não foi possível encerrar a sessão no servidor." }); }
 });
@@ -260,7 +305,11 @@ router.post("/verify-otp", async (req, res) => {
   try {
     const { userId, code } = req.body ?? {};
     if (typeof userId !== 'string' || typeof code !== 'string' || !userId || !/^\d{6}$/.test(code)) return res.status(400).json({ error: "userId e code são obrigatórios" });
-    if (!await consumeAuthAttempt(db, req.socket.remoteAddress ?? 'unknown', userId, 'otp')) return res.status(429).json({ error: "Muitas tentativas. Tente novamente em até 10 minutos." });
+    const network = expressNetwork(req);
+    if (!await consumeAuthAttempt(db, network, userId, 'otp')) {
+      await writeSecurityEvent(db, { action: "OTP_RATE_LIMIT", route: "verify-otp", status: 429, actorId: userId, network });
+      return res.status(429).json({ error: "Muitas tentativas. Tente novamente em até 10 minutos." });
+    }
 
     const inputHash = hashCode(code.trim());
 
@@ -277,12 +326,16 @@ router.post("/verify-otp", async (req, res) => {
           END
         WHERE usuario_id = ${userId} AND usado = false AND expira_em > NOW()
       `);
+      await writeSecurityEvent(db, { action: "OTP_FAILED", route: "verify-otp", status: 401, actorId: userId, network });
       return res.status(401).json({ error: "Código inválido, expirado ou tentativas esgotadas. Faça login novamente." });
     }
 
     if ((result[0] as any).role === "ADMIN") triggerAutoBackup();
     const { password: _p, ...safe } = result[0] as any;
-    return res.json({ ...safe, sessionToken });
+    const isHttps = req.secure || isHttpsRequest(expressHeaders(req));
+    res.setHeader("Set-Cookie", buildSessionCookieHeader(sessionToken, isHttps));
+    res.setHeader("Cache-Control", "no-store");
+    return res.json(safe);
   } catch (err: any) {
     return res.status(503).json({ error: "Não foi possível concluir a autenticação." });
   }
@@ -354,19 +407,19 @@ router.post("/users/change-own-password", async (req, res) => {
     const { password, currentPassword, confirmSessionRevocation } = req.body;
     if (!validPassword(password)) return res.status(400).json({ error: "A senha deve ter de 6 a 72 bytes." });
     if (confirmSessionRevocation !== true) return res.status(409).json({ error: "Confirme o encerramento dos outros acessos; este aparelho continuará conectado." });
-    if (!await consumeAuthAttempt(db, req.socket.remoteAddress ?? 'unknown', sessionUser.id, 'credential-change')) {
+    if (!await consumeAuthAttempt(db, expressNetwork(req), sessionUser.id, 'credential-change')) {
       return res.status(429).json({ error: "Muitas tentativas. Tente novamente em até 10 minutos." });
     }
     const [current] = await db.select().from(users).where(eq(users.id, sessionUser.id)).limit(1);
     if (!current) return res.status(404).json({ error: "Usuário não encontrado." });
     if (!current.forcePasswordChange && (typeof currentPassword !== 'string' || !(await verifyPassword(currentPassword, current.password ?? '')).ok)) return res.status(403).json({ error: "Senha atual inválida." });
     const hashed = await hashPassword(password);
-    const token = req.headers.authorization?.slice(7).trim() ?? '';
+    const token = extractSessionAuth(expressHeaders(req)).token ?? '';
     const item = await credentialChange(db, users, sessionUser.id, { password: hashed, forcePasswordChange: false }, token);
     if (!item.length) return res.status(404).json({ error: "Usuário não encontrado." });
     const { password: _p, ...safe } = item[0] as any;
     return res.json(safe);
-  } catch (err: any) { return res.status(500).json({ error: err.message }); }
+  } catch { return res.status(500).json({ error: "Não foi possível atualizar a senha." }); }
 });
 
 router.put("/users", async (req, res) => {
@@ -1278,27 +1331,57 @@ router.put("/banca-results", async (req, res) => {
 router.get("/risk-area", (_req, res) => res.json({ enabled: false, areas: [] }));
 router.post("/risk-area", async (req, res) => {
   if ((req as any).sessionUser?.role !== 'ADMIN') return res.status(403).json({ error: "Acesso negado." });
+  if (req.body?.confirmation !== 'APAGAR DADOS OPERACIONAIS') return res.status(409).json({ error: "Confirmação obrigatória." });
   if (!['RESET_DATA', 'CLEANUP_PHANTOM_REQUESTS'].includes(req.body.action)) return res.status(400).json({ error: "Ação inválida." });
   try {
     const [settings] = await db.select().from(systemSettings).where(eq(systemSettings.id, 1));
-    if (settings?.riskAreaKey && settings.riskAreaKey !== req.body.securityKey) return res.status(403).json({ error: "Chave de segurança inválida." });
+    const configuredKey = typeof settings?.riskAreaKey === "string" ? settings.riskAreaKey.trim() : "";
+    if (!configuredKey) {
+      return res.status(403).json({ error: "Configure uma Chave da Área de Risco antes de executar esta operação." });
+    }
+    if (!timingSafeEqualStr(String(req.body.securityKey ?? ""), configuredKey)) {
+      await writeSecurityEvent(db, {
+        action: "RISK_AREA_INVALID_KEY",
+        route: "risk-area",
+        status: 403,
+        actorId: (req as any).sessionUser?.id ?? null,
+        actorRole: (req as any).sessionUser?.role ?? null,
+        network: expressNetwork(req),
+      });
+      return res.status(403).json({ error: "Chave de segurança inválida." });
+    }
     return res.json(await operationalCleanup(db, req.body.action));
   } catch { return res.status(503).json({ error: "Não foi possível concluir a limpeza." }); }
 });
 
 // ─── VEHICLE LOOKUP ───────────────────────────────────────────────────────────
 import https from "https";
-const PLATE_RE = /^[A-Z]{3}[0-9]{4}$|^[A-Z]{3}[0-9][A-Z][0-9]{2}$|^[A-Z]{3}[0-9]{2}[A-Z][0-9]$/;
 
 router.get("/vehicle-lookup", async (req, res) => {
-  const plate = ((req.query as any).plate || "").toString().toUpperCase().replace(/[^A-Z0-9]/g, "");
-  if (!plate || plate.length < 7) return res.status(400).json({ error: "Placa inválida" });
-  if (!PLATE_RE.test(plate)) return res.status(400).json({ error: "Formato de placa inválido" });
+  const network = expressNetwork(req);
+  const userId = String((req as any).sessionUser?.id ?? "anon");
+  const allowed = await consumeRateLimit(db, [
+    { key: `vehicle-lookup:user:${userId}`, maxAttempts: 30 },
+    { key: `vehicle-lookup:network:${network}`, maxAttempts: 60 },
+  ]);
+  if (!allowed) {
+    await writeSecurityEvent(db, {
+      action: "VEHICLE_LOOKUP_RATE_LIMIT",
+      route: "vehicle-lookup",
+      status: 429,
+      actorId: userId,
+      network,
+    });
+    return res.status(429).json({ error: "Muitas consultas de placa. Aguarde alguns minutos." });
+  }
+
+  const check = normalizeAndValidatePlate((req.query as any).plate);
+  if (!check.ok) return res.status(400).json({ error: check.error });
+  const plate = check.plate;
   try {
     const data = await new Promise<any>((resolve, reject) => {
       const r = https.get(`https://apicarros.com/v1/consulta/${plate}/json`, {
         headers: { Accept: "application/json", "User-Agent": "Mozilla/5.0" },
-        rejectUnauthorized: false,
       }, (resp) => {
         let body = "";
         resp.on("data", (c) => { body += c; });
@@ -1314,7 +1397,7 @@ router.get("/vehicle-lookup", async (req, res) => {
       plate: d.placa || plate, brand: d.marca || "", model: d.modelo || "",
       color: d.cor || "", year: d.anoModelo || "", state: d.uf || "", city: d.municipio || "",
     });
-  } catch (err: any) { return res.status(503).json({ error: "Serviço indisponível" }); }
+  } catch { return res.status(503).json({ error: "Serviço indisponível" }); }
 });
 
 // ─── SCHEDULE SLOTS ───────────────────────────────────────────────────────────
@@ -1630,13 +1713,23 @@ router.get("/cnh-logs", async (req, res) => {
 // Requer header Authorization: Bearer <SESSION_SECRET>.
 // Cria usuário admin apenas se não existir — não define senha (definida no primeiro login).
 router.all("/setup", async (req, res) => {
-  const sessionSecret = process.env.SESSION_SECRET;
-  const authHeader = req.headers["authorization"] ?? "";
-  if (!sessionSecret || authHeader !== `Bearer ${sessionSecret}`) {
-    return res.status(401).json({ error: "Acesso não autorizado. Forneça o header Authorization: Bearer <SESSION_SECRET>." });
-  }
-  if (req.method !== 'POST' || !validPassword(req.body?.initialPassword)) return res.status(400).json({ error: "Informe uma senha inicial de 6 a 72 bytes via POST." });
+  const network = expressNetwork(req);
   try {
+    const allowed = await consumeRateLimit(db, [
+      { key: `setup:network:${network}`, maxAttempts: 10 },
+    ]);
+    if (!allowed) {
+      await writeSecurityEvent(db, { action: "SETUP_RATE_LIMIT", route: "setup", status: 429, network });
+      return res.status(429).json({ error: "Muitas tentativas. Tente novamente em até 10 minutos." });
+    }
+    const sessionSecret = process.env.SESSION_SECRET;
+    const authHeader = req.headers["authorization"] ?? "";
+    const token = authHeader.startsWith("Bearer ") ? authHeader.slice(7).trim() : "";
+    if (!sessionSecret || !timingSafeEqualStr(token, sessionSecret)) {
+      await writeSecurityEvent(db, { action: "SETUP_UNAUTHORIZED", route: "setup", status: 401, network });
+      return res.status(401).json({ error: "Provisionamento exige autorização de manutenção." });
+    }
+    if (req.method !== 'POST' || !validPassword(req.body?.initialPassword)) return res.status(400).json({ error: "Informe uma senha inicial de 6 a 72 bytes via POST." });
     const existing = await db.select().from(users).where(eq(users.login, "admin"));
     if (existing.length && !existing[0].password?.trim()) {
       await db.update(users).set({ password: await hashPassword(req.body.initialPassword), forcePasswordChange: true })
@@ -1649,7 +1742,7 @@ router.all("/setup", async (req, res) => {
       });
     }
     return res.json({ success: true, message: "Setup ok" });
-  } catch (err: any) { return res.status(500).json({ error: err.message }); }
+  } catch { return res.status(500).json({ error: "Não foi possível executar o provisionamento." }); }
 });
 
 export default router;

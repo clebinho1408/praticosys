@@ -35,6 +35,8 @@ const Settings: React.FC<{ user: User }> = ({ user }) => {
   const [cnhLogsLoading, setCnhLogsLoading] = useState(false);
   const [riskKeyInput, setRiskKeyInput] = useState('');
   const [riskKeyVerified, setRiskKeyVerified] = useState(false);
+  const [newRiskKeyInput, setNewRiskKeyInput] = useState('');
+  const [savingRiskKey, setSavingRiskKey] = useState(false);
   const [cities, setCities] = useState<City[]>([]);
   const [examiners, setExaminers] = useState<Examiner[]>([]);
   const [blockedDates, setBlockedDates] = useState<BlockedDate[]>([]);
@@ -500,6 +502,44 @@ const Settings: React.FC<{ user: User }> = ({ user }) => {
         ...settings,
         restrictions: settings.restrictions.filter(r => r.code !== code)
     });
+  };
+
+  const handleConfigureRiskKey = async () => {
+    if (!settings || !isAdmin) return;
+    const trimmed = newRiskKeyInput.trim();
+    if (trimmed.length < 8) {
+      setAlertConfig({
+        isOpen: true,
+        title: 'Chave muito curta',
+        message: 'Defina uma Chave da Área de Risco com pelo menos 8 caracteres.',
+        type: 'error'
+      });
+      return;
+    }
+    setSavingRiskKey(true);
+    try {
+      const updated = { ...settings, riskAreaKey: trimmed };
+      await api.updateSettings(settingsForSave(updated, isAdmin));
+      setSettings(updated);
+      setRiskKeyInput(trimmed);
+      setRiskKeyVerified(true);
+      setNewRiskKeyInput('');
+      setAlertConfig({
+        isOpen: true,
+        title: 'Chave configurada',
+        message: 'A Chave da Área de Risco foi salva com sucesso.',
+        type: 'success'
+      });
+    } catch {
+      setAlertConfig({
+        isOpen: true,
+        title: 'Erro ao salvar chave',
+        message: 'Não foi possível salvar a chave de segurança. Tente novamente.',
+        type: 'error'
+      });
+    } finally {
+      setSavingRiskKey(false);
+    }
   };
 
   const handleResetData = () => {
@@ -1742,6 +1782,40 @@ const Settings: React.FC<{ user: User }> = ({ user }) => {
                             </div>
                         </div>
 
+                        {/* Configuração inicial da chave quando ainda não existe */}
+                        {!settings.riskAreaKey && (
+                            <div className="border-t border-red-200 pt-4 space-y-2">
+                                {isAdmin ? (
+                                    <>
+                                        <p className="text-sm font-semibold text-red-800 flex items-center gap-2">
+                                            <ShieldAlert className="h-4 w-4" /> Nenhuma chave configurada. Defina uma chave de segurança (mínimo 8 caracteres) para liberar a Área de Risco:
+                                        </p>
+                                        <div className="flex gap-2">
+                                            <input
+                                                type="password"
+                                                placeholder="Nova chave de segurança (mín. 8 caracteres)"
+                                                className="flex-1 border border-red-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-red-400 bg-white"
+                                                value={newRiskKeyInput}
+                                                onChange={e => setNewRiskKeyInput(e.target.value)}
+                                            />
+                                            <button
+                                                type="button"
+                                                onClick={handleConfigureRiskKey}
+                                                disabled={savingRiskKey}
+                                                className="px-4 py-2 bg-red-700 text-white text-sm font-bold rounded-lg hover:bg-red-800 whitespace-nowrap disabled:opacity-50"
+                                            >
+                                                {savingRiskKey ? 'Salvando...' : 'Definir Chave'}
+                                            </button>
+                                        </div>
+                                    </>
+                                ) : (
+                                    <p className="text-sm text-red-800 font-semibold">
+                                        Solicite a um administrador para configurar a Chave da Área de Risco antes de realizar operações aqui.
+                                    </p>
+                                )}
+                            </div>
+                        )}
+
                         {/* Gate de verificação da chave */}
                         {settings.riskAreaKey && !riskKeyVerified && (
                             <div className="border-t border-red-200 pt-4 space-y-2">
@@ -1782,7 +1856,7 @@ const Settings: React.FC<{ user: User }> = ({ user }) => {
                             </p>
                         )}
 
-                        {(!settings.riskAreaKey || riskKeyVerified) && !isConsultant && (
+                        {Boolean(settings.riskAreaKey && riskKeyVerified) && !isConsultant && (
                             <div className="pt-2 flex justify-center">
                                 <button
                                     type="button"

@@ -6,6 +6,7 @@ import { specialExamLabel, receiptInstructor } from '../../../../functions/_cnh-
 import { ExamRequest, ExamSchedule, ExamLocation, ExamType, Examiner, ExamStatus, SystemSettings, User, UserRole, BlockedDate, RequestSource, City, DrivingSchool } from '../types';
 import { isDateBlocked, isDateInPast } from '../lib/dateBlocking';
 import { cnhBancaSuggestions, type CnhBancaCommitment } from '../lib/cnhBancaRotation';
+import { escapeHtml, serializeSafePrintHtml } from '../utils/htmlEscape';
 import { 
   Calendar, 
   Clock, 
@@ -1659,6 +1660,7 @@ Estamos confirmando sua presença na Prova Prática *(Categoria {CATEGORIA})* [C
 
                                                             const pri = window.open('', '_blank', 'width=900,height=1000');
                                                             if (!pri) { alert('Habilite pop-ups para imprimir.'); return; }
+                                                            pri.document.open();
                                                             pri.document.write(`<!DOCTYPE html>
 <html lang="pt-BR"><head><meta charset="utf-8">
 <title>Ficha Manual</title>
@@ -1700,31 +1702,31 @@ th{background-color:#e0e0e0;font-weight:bold;text-align:left;font-size:11px;}
 </style></head><body>
 <div class="page">
   <h1>FICHA MANUAL - FALTAS DO EXAME PRÁTICO DA CNH DO BRASIL</h1>
-  <h2>${(settings?.agencyName || 'Agência Regional').toUpperCase()}</h2>
+  <h2>${escapeHtml((settings?.agencyName || 'Agência Regional').toUpperCase())}</h2>
   <div class="form-container">
     <div class="form-group" style="flex:1.6;">
       <span class="form-label">NOME:</span>
-      <div class="form-value">${candidateName}</div>
+      <div class="form-value">${escapeHtml(candidateName)}</div>
     </div>
     <div class="form-group" style="flex:1;gap:6px;">
       <span class="form-label">CPF:</span>
-      <div class="form-value">${candidateCpf}</div>
+      <div class="form-value">${escapeHtml(candidateCpf)}</div>
     </div>
   </div>
   <div class="form-container" style="margin-bottom:6px;">
     <div class="form-group" style="flex:0 0 auto;gap:6px;min-width:80px;">
       <span class="form-label">CAT.:</span>
-      <div class="form-value" style="min-width:50px;">${category}</div>
+      <div class="form-value" style="min-width:50px;">${escapeHtml(category)}</div>
     </div>
     <div class="form-group" style="flex:1;gap:6px;">
       <span class="form-label">DATA:</span>
-      <div class="form-value" style="min-width:80px;">${examDate}</div>
+      <div class="form-value" style="min-width:80px;">${escapeHtml(examDate)}</div>
     </div>
     <div class="form-group" style="flex:0 0 auto;gap:6px;">
       <span class="form-label">HORA:</span>
-      <div class="form-value" style="min-width:55px;">${examTime}</div>
+      <div class="form-value" style="min-width:55px;">${escapeHtml(examTime)}</div>
     </div>
-    ${firstExaminer ? `<div class="form-group" style="flex:2;gap:6px;"><span class="form-label">EXAMINADOR:</span><div class="form-value">${firstExaminer}</div></div>` : ''}
+    ${firstExaminer ? `<div class="form-group" style="flex:2;gap:6px;"><span class="form-label">EXAMINADOR:</span><div class="form-value">${escapeHtml(firstExaminer)}</div></div>` : ''}
   </div>
   <table><thead><tr><th colspan="8" class="section-header">1️⃣ SINALIZAÇÃO E PARADAS OBRIGATÓRIAS</th></tr><tr><th class="col-check">X</th><th class="col-multiple">2x</th><th class="col-multiple">3x</th><th class="col-multiple">4x+</th><th class="col-infracao">Infração</th><th class="col-artigo">Artigo</th><th class="col-gravidade">Gravidade</th><th class="col-pontos">Pontos</th></tr></thead><tbody>
   <tr><td class="checkbox-cell"><div class="checkbox-square"></div></td><td class="checkbox-cell"><div class="checkbox-square"></div></td><td class="checkbox-cell"><div class="checkbox-square"></div></td><td class="checkbox-cell"><div class="checkbox-square"></div></td><td>Avançar Sinal Vermelho / Parada Obrigatória</td><td class="col-artigo">208</td><td class="gravissima">GRAVÍSSIMA</td><td class="col-pontos">6</td></tr>
@@ -2575,6 +2577,10 @@ th{background-color:#e0e0e0;font-weight:bold;text-align:left;font-size:11px;}
                       if (!el) return;
                       const pri = window.open('', '_blank', 'width=800,height=900');
                       if (!pri) { alert('Habilite pop-ups para imprimir.'); return; }
+                      const safeBodyHtml = serializeSafePrintHtml(el);
+                      const safeFooterUser = escapeHtml(user.name);
+                      const printedAt = escapeHtml(new Date().toLocaleString('pt-BR', { day:'2-digit', month:'2-digit', year:'numeric', hour:'2-digit', minute:'2-digit' }));
+                      pri.document.open();
                       pri.document.write(`
                         <!DOCTYPE html><html><head>
                         <meta charset="utf-8" />
@@ -2601,7 +2607,7 @@ th{background-color:#e0e0e0;font-weight:bold;text-align:left;font-size:11px;}
                           .print-footer .footer-left { text-align: left; flex: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
                           .print-footer .footer-right { text-align: right; flex-shrink: 0; white-space: nowrap; }
                         </style>
-                        </head><body>${el.innerHTML}<div class="print-footer"><span class="footer-left">SISTEMA DE GESTÃO DE EXAME PRÁTICO - PRÁTICOSYS</span><span class="footer-right">IMPRESSÃO: ${user.name} - ${new Date().toLocaleString('pt-BR', { day:'2-digit', month:'2-digit', year:'numeric', hour:'2-digit', minute:'2-digit' })}</span></div></body></html>
+                        </head><body>${safeBodyHtml}<div class="print-footer"><span class="footer-left">SISTEMA DE GESTÃO DE EXAME PRÁTICO - PRÁTICOSYS</span><span class="footer-right">IMPRESSÃO: ${safeFooterUser} - ${printedAt}</span></div></body></html>
                       `);
                       pri.document.close();
                       pri.focus();

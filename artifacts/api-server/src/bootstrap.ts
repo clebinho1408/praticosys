@@ -283,7 +283,7 @@ export async function ensureInMemoryBaseSchema(): Promise<void> {
 }
 
 export async function seedInMemoryDefaults(): Promise<void> {
-  if (!isInMemoryDb) return;
+  if (!isInMemoryDb || process.env.NODE_ENV === "production") return;
 
   const existingSettings = await db.select().from(systemSettings).limit(1);
   if (existingSettings.length === 0) {

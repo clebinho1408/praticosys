@@ -343,7 +343,7 @@ export const onRequest: PagesFunction<{ DATABASE_URL: string }> = async ({ reque
 
     return error('Method Not Allowed', 405);
   } catch (e: any) {
-    console.error('[requests] erro:', e);
-    return error(e.message ?? 'Erro interno', 500);
+    console.error('[requests] erro:', e?.code ?? e?.name ?? 'unexpected');
+    return error('Não foi possível processar a solicitação.', 500);
   }
 };
