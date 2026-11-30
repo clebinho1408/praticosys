@@ -9,6 +9,7 @@ import { syncRollingRotationSchedule, syncAllSchoolsRotationSchedules, findCross
 import { YARD_TYPES, YARD_TYPE_LABEL, effectiveYards } from '../../../../functions/_school-yards';
 import { Plus, Edit2, Trash2, Search, Building2, Users, GraduationCap, Save, Lock, Car, User as UserIcon, Bike, CheckCircle2, XCircle, MapPin, X, Pencil, Copy, Check, RefreshCw, AlertTriangle, Calendar } from 'lucide-react';
 import { AlertModal, ConfirmModal } from '../components/CustomModals';
+import { buildInstructorDeleteMessage } from '../lib/instructorDeleteMessage';
 
 type Tab = 'USERS' | 'SCHOOLS' | 'EXAMINERS' | 'INSTRUCTORS';
 
@@ -4391,7 +4392,7 @@ const InstructorsManager: React.FC<{ user: User }> = ({ user }) => {
   const [confirmState, setConfirmState] = useState<{
       isOpen: boolean;
       title: string;
-      message: string;
+      message: React.ReactNode;
       confirmText?: string;
       isDestructive: boolean;
       onConfirm: () => void;
@@ -4479,11 +4480,19 @@ const InstructorsManager: React.FC<{ user: User }> = ({ user }) => {
     }
   };
 
-  const handleDelete = (id: string) => {
+  const handleDelete = (id: string, name?: string) => {
+      const targetName = name ?? instructors.find(i => i.id === id)?.name;
+      const msg = buildInstructorDeleteMessage(targetName);
       setConfirmState({
           isOpen: true,
           title: 'Remover Instrutor',
-          message: 'Tem certeza que deseja remover este instrutor? Todos os veículos vinculados também serão removidos.',
+          message: msg.fullName ? (
+              <>
+                  {msg.prefix}
+                  <strong className="font-bold text-gray-900 uppercase">{msg.fullName}</strong>
+                  {msg.suffix}
+              </>
+          ) : msg.plainText,
           confirmText: 'Excluir',
           isDestructive: true,
           onConfirm: async () => {
@@ -4793,8 +4802,22 @@ const InstructorsManager: React.FC<{ user: User }> = ({ user }) => {
                 <td className="px-4 py-3 text-right space-x-2">
                   {user?.role !== UserRole.CONSULTANT && (
                     <>
-                      <button onClick={() => openModal(inst)} className="text-blue-600 hover:text-blue-800"><Edit2 className="h-4 w-4" /></button>
-                      <button onClick={() => handleDelete(inst.id)} className="text-red-600 hover:text-red-800"><Trash2 className="h-4 w-4" /></button>
+                      <button
+                        onClick={() => openModal(inst)}
+                        aria-label={`Editar instrutor ${inst.name}`}
+                        title="Editar instrutor"
+                        className="text-blue-600 hover:text-blue-800"
+                      >
+                        <Edit2 className="h-4 w-4" />
+                      </button>
+                      <button
+                        onClick={() => handleDelete(inst.id, inst.name)}
+                        aria-label={`Excluir instrutor ${inst.name}`}
+                        title="Excluir instrutor"
+                        className="text-red-600 hover:text-red-800"
+                      >
+                        <Trash2 className="h-4 w-4" />
+                      </button>
                     </>
                   )}
                 </td>

@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import * as schema from '../db/schema.js';
 import { planInstructorVehicleSync } from '../functions/_instructor-vehicles.js';
 import { sanitizeMutation } from '../functions/_access-policy.js';
+import { buildInstructorDeleteMessage } from '../artifacts/praticosys/src/lib/instructorDeleteMessage.js';
 
 test('planInstructorVehicleSync deletes removed cars and motorcycles and inserts new temp_ vehicles', () => {
   const existing = [
@@ -60,4 +61,20 @@ test('sanitizeMutation accepts vehicle-only instructor updates and legacy vehicl
   assert.equal(cleaned.id, 'inst-1');
   assert.equal(cleaned.vehicles.length, 1);
   assert.equal(cleaned.vehicles[0].anoFabricacao, 2021);
+});
+
+test('buildInstructorDeleteMessage includes the instructor full name and falls back when empty', () => {
+  const withName = buildInstructorDeleteMessage('  CARLOS EDUARDO OLIVEIRA SANTOS  ');
+  assert.equal(withName.fullName, 'CARLOS EDUARDO OLIVEIRA SANTOS');
+  assert.equal(
+    withName.plainText,
+    'Tem certeza que deseja remover o instrutor CARLOS EDUARDO OLIVEIRA SANTOS? Todos os veículos vinculados também serão removidos.',
+  );
+
+  const blank = buildInstructorDeleteMessage('   ');
+  assert.equal(blank.fullName, null);
+  assert.equal(
+    blank.plainText,
+    'Tem certeza que deseja remover este instrutor? Todos os veículos vinculados também serão removidos.',
+  );
 });
