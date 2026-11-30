@@ -17,6 +17,8 @@ import { applyExaminerSelfRotationUpdate, sanitizeAdminExaminerRotationAvailabil
 import { getExaminerMaxPerDayForDate, getExaminerRotationTimesForDate, isExaminerEligibleForSchool } from "../../../../functions/_school-rotation.js";
 // @ts-ignore Shared school update propagation to confirmed slots and CNH bancas.
 import { cleanupDerivedSchedulesOnSchoolDelete, syncDerivedSchedulesOnSchoolUpdate } from "../../../../functions/_school-sync-propagation.js";
+// @ts-ignore Shared instructor vehicle synchronization planner.
+import { planInstructorVehicleSync } from "../../../../functions/_instructor-vehicles.js";
 import { db } from "@workspace/db";
 import {
   users, drivingSchools, examiners, instructors, vehicles,
@@ -632,8 +634,9 @@ router.post("/instructors", async (req, res) => {
       }
     }
     if (vList && Array.isArray(vList)) {
-      for (const v of vList) {
-        await db.insert(vehicles).values({ id: crypto.randomUUID(), instructorId: newId, ...v });
+      const plan = planInstructorVehicleSync([], vList, newId);
+      for (const ins of plan.inserts) {
+        await db.insert(vehicles).values({ id: ins.id, ...ins.values });
       }
     }
     const allVehicles = await db.select().from(vehicles).where(eq(vehicles.instructorId, newId));
@@ -642,10 +645,14 @@ router.post("/instructors", async (req, res) => {
 });
 router.put("/instructors", async (req, res) => {
   try {
-    const { id, createdAt, vehicles: vList, ...updates } = req.body;
+    const { id, createdAt, updatedAt, vehicles: vList, ...updates } = req.body;
+    if (!id) return res.status(400).json({ error: "ID obrigatório." });
     const encryptedUpdates = await encryptInstructorPii(updates, process.env);
-    const item = await db.update(instructors).set(encryptedUpdates).where(eq(instructors.id, id)).returning();
-    const decryptedItem = await decryptInstructorPiiSafe(item[0], process.env);
+    const targetRows = Object.keys(encryptedUpdates).length > 0
+      ? await db.update(instructors).set(encryptedUpdates).where(eq(instructors.id, id)).returning()
+      : await db.select().from(instructors).where(eq(instructors.id, id));
+    if (!targetRows.length) return res.status(404).json({ error: "Instrutor não encontrado." });
+    const decryptedItem = await decryptInstructorPiiSafe(targetRows[0], process.env);
     // Sincronizar login do usuário instrutor vinculado quando o CPF muda
     if (updates.cpf !== undefined) {
       try {
@@ -659,13 +666,16 @@ router.put("/instructors", async (req, res) => {
       } catch {}
     }
     if (vList && Array.isArray(vList)) {
-      for (const v of vList) {
-        if (v.id) {
-          const { id: vid, instructorId, createdAt: _c, ...vUpdates } = v;
-          await db.update(vehicles).set(vUpdates).where(eq(vehicles.id, vid));
-        } else {
-          await db.insert(vehicles).values({ id: crypto.randomUUID(), instructorId: id, ...v });
-        }
+      const existingVehicles = await db.select().from(vehicles).where(eq(vehicles.instructorId, id));
+      const plan = planInstructorVehicleSync(existingVehicles, vList, id);
+      for (const delId of plan.deleteIds) {
+        await db.delete(vehicles).where(and(eq(vehicles.id, delId), eq(vehicles.instructorId, id)));
+      }
+      for (const upd of plan.updates) {
+        await db.update(vehicles).set(upd.values).where(and(eq(vehicles.id, upd.id), eq(vehicles.instructorId, id)));
+      }
+      for (const ins of plan.inserts) {
+        await db.insert(vehicles).values({ id: ins.id, ...ins.values });
       }
     }
     const allVehicles = await db.select().from(vehicles).where(eq(vehicles.instructorId, id));

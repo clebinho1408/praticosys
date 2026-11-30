@@ -4388,20 +4388,34 @@ const InstructorsManager: React.FC<{ user: User }> = ({ user }) => {
   const [editingVehicleId, setEditingVehicleId] = useState<string | null>(null);
   const [searchTerm, setSearchTerm] = useState('');
   
-  // Confirm Modal State
   const [confirmState, setConfirmState] = useState<{
       isOpen: boolean;
       title: string;
       message: string;
+      confirmText?: string;
       isDestructive: boolean;
       onConfirm: () => void;
   }>({
       isOpen: false,
       title: '',
       message: '',
+      confirmText: 'Confirmar',
       isDestructive: false,
       onConfirm: () => {}
   });
+  const [alertState, setAlertState] = useState<{
+      isOpen: boolean;
+      title: string;
+      message: string;
+      type: 'error' | 'success' | 'info';
+  }>({
+      isOpen: false,
+      title: '',
+      message: '',
+      type: 'error',
+  });
+  const formDataRef = React.useRef(formData);
+  formDataRef.current = formData;
 
   const fetch = async () => setInstructors(await api.getInstructorsAsync());
   useEffect(() => {
@@ -4450,10 +4464,19 @@ const InstructorsManager: React.FC<{ user: User }> = ({ user }) => {
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (editing) await api.updateInstructor(editing.id, formData);
-    else await api.createInstructor(formData);
-    setIsModalOpen(false);
-    fetch();
+    try {
+      if (editing) await api.updateInstructor(editing.id, formData);
+      else await api.createInstructor(formData);
+      setIsModalOpen(false);
+      await fetch();
+    } catch (err: any) {
+      setAlertState({
+        isOpen: true,
+        title: 'Erro ao salvar instrutor',
+        message: err?.message || 'Não foi possível salvar os dados do instrutor.',
+        type: 'error',
+      });
+    }
   };
 
   const handleDelete = (id: string) => {
@@ -4461,6 +4484,7 @@ const InstructorsManager: React.FC<{ user: User }> = ({ user }) => {
           isOpen: true,
           title: 'Remover Instrutor',
           message: 'Tem certeza que deseja remover este instrutor? Todos os veículos vinculados também serão removidos.',
+          confirmText: 'Excluir',
           isDestructive: true,
           onConfirm: async () => {
               await api.deleteInstructor(id);
@@ -4558,11 +4582,55 @@ const InstructorsManager: React.FC<{ user: User }> = ({ user }) => {
       setAccessoryInput('');
   };
 
-  const handleRemoveVehicle = (id: string) => {
-      setFormData(prev => ({
-          ...prev,
-          vehicles: prev.vehicles.filter(v => v.id !== id)
-      }));
+  const handleRemoveVehicle = (vehicle: Vehicle) => {
+      const label = vehicle.type === 'CAR' ? 'o carro' : 'a moto';
+      const details = [vehicle.brand, vehicle.model].filter(Boolean).join(' ');
+      const plateInfo = vehicle.plate ? ` (Placa ${vehicle.plate})` : '';
+      const targetInstructorId = editing?.id ?? null;
+      const isPersistedVehicle = Boolean(
+        targetInstructorId &&
+        vehicle.id &&
+        (editing?.vehicles?.some(ev => ev.id === vehicle.id) || !vehicle.id.startsWith('temp_'))
+      );
+
+      setConfirmState({
+          isOpen: true,
+          title: vehicle.type === 'CAR' ? 'Excluir Carro' : 'Excluir Moto',
+          message: `Tem certeza que deseja excluir ${label}${details ? ` ${details}` : ''}${plateInfo}?`,
+          confirmText: 'Excluir',
+          isDestructive: true,
+          onConfirm: async () => {
+              const nextVehicles = formDataRef.current.vehicles.filter(v => v.id !== vehicle.id);
+              if (isPersistedVehicle && targetInstructorId) {
+                  try {
+                      const updated = await api.updateInstructor(targetInstructorId, { vehicles: nextVehicles });
+                      const syncedVehicles = Array.isArray(updated?.vehicles) ? updated.vehicles : nextVehicles;
+                      setFormData(prev => ({ ...prev, vehicles: syncedVehicles }));
+                      setEditing(prev => (prev && prev.id === targetInstructorId ? { ...prev, ...updated, vehicles: syncedVehicles } : prev));
+                      setInstructors(prev => prev.map(i => (i.id === targetInstructorId ? { ...i, ...updated, vehicles: syncedVehicles } : i)));
+                  } catch (err: any) {
+                      setAlertState({
+                          isOpen: true,
+                          title: 'Erro ao excluir veículo',
+                          message: err?.message || 'Não foi possível excluir o veículo do instrutor.',
+                          type: 'error',
+                      });
+                      return;
+                  }
+              } else {
+                  setFormData(prev => ({
+                      ...prev,
+                      vehicles: prev.vehicles.filter(v => v.id !== vehicle.id)
+                  }));
+              }
+
+              if (editingVehicleId === vehicle.id) {
+                  setEditingVehicleId(null);
+                  setNewVehicle({ brand: '', model: '', plate: '', active: true, transmission: 'MANUAL', accessories: [], duploComando: false, procuracao: false, anoFabricacao: '' });
+                  setAccessoryInput('');
+              }
+          },
+      });
   };
 
   const toggleVehicleStatus = (id: string) => {
@@ -4611,10 +4679,18 @@ const InstructorsManager: React.FC<{ user: User }> = ({ user }) => {
 
   return (
     <div>
+      <AlertModal
+         isOpen={alertState.isOpen}
+         title={alertState.title}
+         message={alertState.message}
+         type={alertState.type}
+         onClose={() => setAlertState(prev => ({ ...prev, isOpen: false }))}
+      />
       <ConfirmModal 
          isOpen={confirmState.isOpen}
          title={confirmState.title}
          message={confirmState.message}
+         confirmText={confirmState.confirmText}
          isDestructive={confirmState.isDestructive}
          onConfirm={confirmState.onConfirm}
          onClose={() => setConfirmState(prev => ({...prev, isOpen: false}))}
@@ -4978,8 +5054,10 @@ const InstructorsManager: React.FC<{ user: User }> = ({ user }) => {
                                             </button>
                                             <button 
                                                 type="button" 
-                                                onClick={() => handleRemoveVehicle(vehicle.id)}
+                                                onClick={() => handleRemoveVehicle(vehicle)}
                                                 className="p-1.5 text-red-400 hover:text-red-600 hover:bg-red-50 rounded"
+                                                title={vehicle.type === 'CAR' ? 'Excluir carro' : 'Excluir moto'}
+                                                aria-label={`Excluir ${vehicle.type === 'CAR' ? 'carro' : 'moto'} ${vehicle.brand} ${vehicle.model} ${vehicle.plate}`}
                                             >
                                                 <Trash2 className="h-4 w-4" />
                                             </button>

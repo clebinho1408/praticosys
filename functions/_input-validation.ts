@@ -242,12 +242,12 @@ const instructorSchema = z.object({
     type: z.enum(['CAR', 'MOTO']).optional(),
     brand: optStr(100),
     model: optStr(100),
-    plate: optStr(20),
+    plate: optStr(40),
     active: optBool(),
-    transmission: z.union([z.enum(['AUTOMATICA', 'MANUAL']), z.null()]).optional(),
+    transmission: z.union([z.enum(['AUTOMATICA', 'MANUAL']), z.literal(''), z.null()]).optional(),
     duploComando: optBool(),
     procuracao: optBool(),
-    anoFabricacao: optStr(10),
+    anoFabricacao: z.union([z.string().max(10), z.number().int().min(1900).max(2100), z.null()]).optional(),
   }).passthrough()).max(50), z.null()]).optional(),
 }).passthrough();
 
