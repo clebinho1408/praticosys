@@ -5,6 +5,12 @@ import { useCpfAutofill } from "../hooks/useCpfAutofill";
 import { cleanCpf } from "../services/cpfAutofill";
 import { examModality, modalityField } from "../../../../functions/_cnh-exam-modality";
 import {
+  canUseManualPlateInCnh,
+  checkSelectedVehicleAccreditation,
+  extractCategoryValue,
+  stripUiOnlyRequestFlags,
+} from "../lib/cnhVehicleRules";
+import {
   ExamRequest,
   User,
   UserRole,
@@ -153,8 +159,9 @@ const RequestManager: React.FC<RequestManagerProps> = ({
   const [statusFilter, setStatusFilter] = useState<string>("ALL");
   const isAdminOpSup = user.role === UserRole.ADMIN || user.role === UserRole.OPERATOR || user.role === UserRole.SUPERVISOR;
   const isConsultant = user.role === UserRole.CONSULTANT;
-  const requiresManualVehicleYearCheck =
-    typeFilter === ExamType.COMMON && !!excludeRegularSchools;
+  const isCnhBrasil = typeFilter === ExamType.COMMON && !!excludeRegularSchools;
+  const canUseManualPlate = !isCnhBrasil || canUseManualPlateInCnh(user.role);
+  const requiresManualVehicleYearCheck = isCnhBrasil;
 
   // Estado para controlar quais grupos estão expandidos
   const [expandedGroups, setExpandedGroups] = useState<Record<string, boolean>>(
@@ -492,29 +499,54 @@ const RequestManager: React.FC<RequestManagerProps> = ({
       for (const category of categoriesToValidate) {
         const flagKey =
           category === "A" ? "doCandidatoMoto" : "doCandidatoCarro";
-        const isManualPlate = !!(formData as Record<string, unknown>)[flagKey];
+        const isManualPlate =
+          canUseManualPlate &&
+          !!(formData as Record<string, unknown>)[flagKey];
         if (isManualPlate) continue;
 
-        const instructorName =
-          formData.intendedCategory === "AB"
-            ? formData.instructor
-                ?.split(" / ")
-                [category === "A" ? 0 : 1]?.replace(
-                  category === "A" ? /^Moto:\s*/ : /^Carro:\s*/,
-                  "",
-                )
-            : formData.instructor;
-        const plate =
-          formData.intendedCategory === "AB"
-            ? formData.vehiclePlate
-                ?.split(" / ")
-                [category === "A" ? 0 : 1]?.replace(
-                  category === "A" ? /^Moto:\s*/ : /^Carro:\s*/,
-                  "",
-                )
-            : formData.vehiclePlate;
+        const instructorName = extractCategoryValue(
+          formData.instructor,
+          formData.intendedCategory,
+          category,
+        );
+        const plate = extractCategoryValue(
+          formData.vehiclePlate,
+          formData.intendedCategory,
+          category,
+        );
 
         if (!instructorName || !plate || plate === "A DEFINIR") continue;
+
+        const previousPlate = editingRequest
+          ? extractCategoryValue(
+              editingRequest.vehiclePlate,
+              editingRequest.intendedCategory,
+              category,
+            )
+          : "";
+        const shouldEnforceAccreditation =
+          !editingRequest ||
+          editingRequest.status === ExamStatus.IN_ANALYSIS ||
+          editingRequest.status === ExamStatus.WAITING_SCHEDULING ||
+          plate !== previousPlate;
+
+        if (shouldEnforceAccreditation) {
+          const accreditation = checkSelectedVehicleAccreditation({
+            instructorName,
+            plate,
+            category,
+            instructors,
+            isManualPlate: false,
+          });
+          if (!accreditation.isAccredited && accreditation.warningMessage) {
+            setErrorMessage(accreditation.warningMessage);
+            setErrorField(
+              category === "A" ? "vehiclePlate_A" : "vehiclePlate_B",
+            );
+            setIsErrorModalOpen(true);
+            return;
+          }
+        }
 
         const instructor = instructors.find(
           (item) => item.name === instructorName,
@@ -556,6 +588,7 @@ const RequestManager: React.FC<RequestManagerProps> = ({
       const flagKey =
         category === "A" ? "doCandidatoMoto" : "doCandidatoCarro";
       if (
+        canUseManualPlate &&
         requiresManualVehicleYearCheck &&
         !!(formData as Record<string, unknown>)[flagKey] &&
         !manualVehicleYears[category].verified
@@ -691,6 +724,8 @@ const RequestManager: React.FC<RequestManagerProps> = ({
           ? ExamStatus.WAITING_SCHEDULING
           : ExamStatus.IN_ANALYSIS;
 
+      const cleanFormData = stripUiOnlyRequestFlags(formData);
+
       if (editingRequest) {
         // Ao editar: recalcula o status com base nos checkboxes
         // somente enquanto o candidato ainda está pendente (IN_ANALYSIS ou WAITING_SCHEDULING).
@@ -700,7 +735,7 @@ const RequestManager: React.FC<RequestManagerProps> = ({
           currentStatus === ExamStatus.IN_ANALYSIS ||
           currentStatus === ExamStatus.WAITING_SCHEDULING;
 
-        const updatedData: any = { ...formData };
+        const updatedData: any = { ...cleanFormData };
         if (isStillPending) {
           updatedData.status = checklistStatus;
         }
@@ -711,15 +746,15 @@ const RequestManager: React.FC<RequestManagerProps> = ({
             ? 'PCD'
             : typeFilter === ExamType.COMMON
             ? 'CNH_BRASIL'
-            : formData.examType === ExamType.PCD
+            : cleanFormData.examType === ExamType.PCD
             ? 'PCD'
-            : formData.examType === ExamType.COMMON
+            : cleanFormData.examType === ExamType.COMMON
             ? 'CNH_BRASIL'
             : undefined;
 
-        if (formData.intendedCategory === "AB") {
-          const instructorParts = (formData.instructor || "").split(" / ");
-          const plateParts = (formData.vehiclePlate || "").split(" / ");
+        if (cleanFormData.intendedCategory === "AB") {
+          const instructorParts = (cleanFormData.instructor || "").split(" / ");
+          const plateParts = (cleanFormData.vehiclePlate || "").split(" / ");
 
           const getVal = (parts: string[], prefix: string) => {
             const part = parts.find((p) => p.trim().startsWith(prefix));
@@ -733,9 +768,9 @@ const RequestManager: React.FC<RequestManagerProps> = ({
 
           // Create A
           await api.createRequest({
-            ...formData,
+            ...cleanFormData,
             intendedCategory: "A",
-            examModalityA: examModality(formData, "A"),
+            examModalityA: examModality(cleanFormData, "A"),
             examModalityB: null,
             instructor: motoInstructor,
             vehiclePlate: motoPlate,
@@ -751,10 +786,10 @@ const RequestManager: React.FC<RequestManagerProps> = ({
 
           // Create B
           await api.createRequest({
-            ...formData,
+            ...cleanFormData,
             intendedCategory: "B",
             examModalityA: null,
-            examModalityB: examModality(formData, "B"),
+            examModalityB: examModality(cleanFormData, "B"),
             instructor: carInstructor,
             vehiclePlate: carPlate,
             schoolId: user.schoolId,
@@ -768,7 +803,7 @@ const RequestManager: React.FC<RequestManagerProps> = ({
           });
         } else {
           await api.createRequest({
-            ...formData,
+            ...cleanFormData,
             schoolId: user.schoolId,
             source:
               sourceFilter ||
@@ -1264,9 +1299,18 @@ const RequestManager: React.FC<RequestManagerProps> = ({
     // Quando marcado, a placa é digitada livremente.
     // doCandidatoMoto → Cat A, doCandidatoCarro → Cat B
     const flagKey = categoryCode === "A" ? "doCandidatoMoto" : "doCandidatoCarro";
-    const isDoCandidato = !!(formData as any)[flagKey];
+    const isDoCandidato = canUseManualPlate && !!(formData as any)[flagKey];
     const shouldVerifyManualVehicleYear =
       requiresManualVehicleYearCheck && isDoCandidato && !isViewOnly;
+    const accreditationCheck = isCnhBrasil
+      ? checkSelectedVehicleAccreditation({
+          instructorName: currentInstructorName,
+          plate: currentPlate,
+          category: categoryCode,
+          instructors,
+          isManualPlate: isDoCandidato,
+        })
+      : { isAccredited: true, warningMessage: null };
     const manualVehicleYear = manualVehicleYears[categoryCode];
     const vehicleAgeLimit =
       categoryCode === "A"
@@ -1275,6 +1319,7 @@ const RequestManager: React.FC<RequestManagerProps> = ({
 
     // Helper para marcar/desmarcar o checkbox
     const setDoCandidato = (checked: boolean) => {
+      if (!canUseManualPlate) return;
       setManualVehicleYears((current) => ({
         ...current,
         [categoryCode]: { year: "", verified: false },
@@ -1384,8 +1429,10 @@ const RequestManager: React.FC<RequestManagerProps> = ({
         >
           {categoryLabel}
         </h4>
-        {/* Checkbox "Inserir placa manualmente" para Cat A e Cat B */}
+        {/* Checkbox "Inserir placa manualmente" (somente Supervisor e Admin em CNH do Brasil) */}
+        {(canUseManualPlate || typeFilter === ExamType.COMMON) && (
         <div className="flex flex-wrap items-center gap-x-5 gap-y-2 mb-3">
+        {canUseManualPlate && (
         <label className="flex items-center gap-2 cursor-pointer select-none">
           <input
             type="checkbox"
@@ -1396,6 +1443,7 @@ const RequestManager: React.FC<RequestManagerProps> = ({
           />
           <span className={`text-sm font-bold ${categoryCode === "A" ? "text-blue-700" : "text-green-700"}`}>Inserir placa manualmente</span>
         </label>
+        )}
         {typeFilter === ExamType.COMMON && (["PCD", "REABILITACAO"] as const).map(modality => (
           <label key={modality} className="flex items-center gap-2 cursor-pointer select-none text-sm font-bold">
             <input
@@ -1416,6 +1464,7 @@ const RequestManager: React.FC<RequestManagerProps> = ({
           </label>
         ))}
         </div>
+        )}
         <div className="grid grid-cols-2 gap-4">
           <div>
             <label className="block text-sm font-medium text-gray-700 mb-1">
@@ -1550,6 +1599,7 @@ const RequestManager: React.FC<RequestManagerProps> = ({
               />
             ) : (
               <select
+                id={`vehiclePlate_${categoryCode}`}
                 className="w-full border rounded-md p-2 focus:ring-2 focus:ring-blue-500 outline-none bg-white text-gray-900 disabled:bg-gray-50"
                 value={currentPlate}
                 disabled={isViewOnly || !currentInstructorName}
@@ -1570,6 +1620,21 @@ const RequestManager: React.FC<RequestManagerProps> = ({
                     setFormData({ ...formData, vehiclePlate: finalPlate, semDuploComando: semDC } as any);
                   } else {
                     setFormData({ ...formData, vehiclePlate: finalPlate });
+                  }
+
+                  if (isCnhBrasil && !isDoCandidato) {
+                    const plateAccreditation = checkSelectedVehicleAccreditation({
+                      instructorName: currentInstructorName,
+                      plate: newPlate,
+                      category: categoryCode,
+                      instructors,
+                      isManualPlate: false,
+                    });
+                    if (!plateAccreditation.isAccredited && plateAccreditation.warningMessage) {
+                      setErrorMessage(plateAccreditation.warningMessage);
+                      setErrorField(`vehiclePlate_${categoryCode}`);
+                      setIsErrorModalOpen(true);
+                    }
                   }
                 }}
               >
@@ -1601,6 +1666,14 @@ const RequestManager: React.FC<RequestManagerProps> = ({
             {!isDoCandidato && selectedVehicle?.procuracao && (
               <p className="text-xs font-semibold text-amber-700 bg-amber-50 border border-amber-200 rounded px-2 py-1 mt-1 flex items-center gap-1">
                 📄 Veículo autorizado pelo Detran
+              </p>
+            )}
+            {isCnhBrasil && !isDoCandidato && accreditationCheck.warningMessage && (
+              <p
+                role="alert"
+                className="text-xs font-semibold text-red-700 bg-red-50 border border-red-200 rounded px-2 py-1.5 mt-1.5"
+              >
+                {accreditationCheck.warningMessage}
               </p>
             )}
           </div>
@@ -1658,9 +1731,7 @@ const RequestManager: React.FC<RequestManagerProps> = ({
   };
 
   const handleNewCandidate = () => {
-    const isCnhBrasil = typeFilter === ExamType.COMMON && excludeRegularSchools;
-    const isAdminOrSup = user.role === UserRole.ADMIN || user.role === UserRole.SUPERVISOR;
-    if (isCnhBrasil && !isAdminOrSup) {
+    if (isCnhBrasil && !canUseManualPlateInCnh(user.role)) {
       setIsCnhSchedulingWarningOpen(true);
       return;
     }
@@ -3870,6 +3941,10 @@ const RequestManager: React.FC<RequestManagerProps> = ({
                         "intendedCategory",
                         "instructor_A",
                         "instructor_B",
+                        "vehiclePlate_A",
+                        "vehiclePlate_B",
+                        "vehicleYear_A",
+                        "vehicleYear_B",
                       ].includes(errorField)
                     ) {
                       setActiveTab("exam");
