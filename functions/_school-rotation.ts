@@ -306,14 +306,19 @@ export function filterUpcomingExaminerRotationDates(
 ): ExaminerRotationDateSlot[] {
   if (!Array.isArray(slots) || !isCalendarDate(today)) return [];
   return slots
-    .filter((s): s is ExaminerRotationDateSlot =>
-      Boolean(s && isCalendarDate(s.date) && s.date >= today && isValidScaleTime(normalizeScaleTime(s.time))),
-    )
-    .map(s => ({
-      ...s,
-      id: typeof s.id === 'string' && s.id.trim() ? s.id.trim() : `${s.date}|${normalizeScaleTime(s.time)}`,
-      time: normalizeScaleTime(s.time),
-    }))
+    .map(s => {
+      if (!s || typeof s !== 'object') return null;
+      const cleanDate = String(s.date ?? '').split('T')[0].trim();
+      const cleanTime = normalizeScaleTime(s.time);
+      if (!isCalendarDate(cleanDate) || cleanDate < today || !isValidScaleTime(cleanTime)) return null;
+      return {
+        ...s,
+        id: typeof s.id === 'string' && s.id.trim() ? s.id.trim() : `${cleanDate}|${cleanTime}`,
+        date: cleanDate,
+        time: cleanTime,
+      };
+    })
+    .filter((s): s is ExaminerRotationDateSlot => Boolean(s))
     .sort((a, b) => a.date.localeCompare(b.date) || a.time.localeCompare(b.time) || (a.id || '').localeCompare(b.id || ''));
 }
 
@@ -558,10 +563,13 @@ export function getExaminerExplicitRotationTimesForDate(
   config?: RotationConfig | null,
 ): string[] {
   const av = examiner.rotationAvailability;
-  if (!av || !Array.isArray(av.availableDates) || !isCalendarDate(date)) return [];
+  const targetDate = String(date ?? '').split('T')[0].trim();
+  if (!av || !Array.isArray(av.availableDates) || !isCalendarDate(targetDate)) return [];
   const unique = new Set<string>();
   for (const slot of av.availableDates) {
-    if (!slot || slot.date !== date) continue;
+    if (!slot) continue;
+    const slotDate = String(slot.date ?? '').split('T')[0].trim();
+    if (slotDate !== targetDate) continue;
     const t = normalizeScaleTime(slot.time);
     if (!isValidScaleTime(t)) continue;
     if (config && !isTimeWithinWindow(t, config.startTime, config.endTime)) continue;
@@ -758,6 +766,7 @@ interface CrossSchoolUsageIndex {
   weekSchoolNames: Map<string, Map<string, string>>;
   dateCounts: Map<string, number>;
   dateTimeCounts: Map<string, number>;
+  totalCounts: Map<string, number>;
 }
 
 function buildCrossSchoolUsageIndex(
@@ -770,9 +779,10 @@ function buildCrossSchoolUsageIndex(
   const weekSchoolNames = new Map<string, Map<string, string>>();
   const dateCounts = new Map<string, number>();
   const dateTimeCounts = new Map<string, number>();
+  const totalCounts = new Map<string, number>();
 
   if (!Array.isArray(otherSchools) || otherSchools.length === 0) {
-    return { weekSchoolSets, weekTotalCounts, weekSchoolNames, dateCounts, dateTimeCounts };
+    return { weekSchoolSets, weekTotalCounts, weekSchoolNames, dateCounts, dateTimeCounts, totalCounts };
   }
 
   for (const school of otherSchools) {
@@ -804,6 +814,7 @@ function buildCrossSchoolUsageIndex(
       nameMap.set(school.id, schoolLabel);
 
       weekTotalCounts.set(weekExKey, (weekTotalCounts.get(weekExKey) ?? 0) + 1);
+      totalCounts.set(entry.examiner, (totalCounts.get(entry.examiner) ?? 0) + 1);
 
       const dateExKey = `${entry.date}|${entry.examiner}`;
       dateCounts.set(dateExKey, (dateCounts.get(dateExKey) ?? 0) + 1);
@@ -815,7 +826,7 @@ function buildCrossSchoolUsageIndex(
     }
   }
 
-  return { weekSchoolSets, weekTotalCounts, weekSchoolNames, dateCounts, dateTimeCounts };
+  return { weekSchoolSets, weekTotalCounts, weekSchoolNames, dateCounts, dateTimeCounts, totalCounts };
 }
 
 export interface CrossSchoolWeeklyRepeat {
@@ -863,6 +874,7 @@ interface CandidateScore {
   otherDateCount: number;
   schoolCount: number;
   thisWeekCount: number;
+  otherTotalCount: number;
 }
 
 function scoreRotationCandidate(params: {
@@ -905,6 +917,7 @@ function scoreRotationCandidate(params: {
   const otherWeekTotal = crossIndex.weekTotalCounts.get(weekExKey) ?? 0;
   const schoolCount = schoolCounts.get(exId) ?? 0;
   const thisWeekCount = thisWeekCounts.get(weekExKey) ?? 0;
+  const otherTotalCount = crossIndex.totalCounts.get(exId) ?? 0;
 
   return {
     sameDateTime,
@@ -914,6 +927,7 @@ function scoreRotationCandidate(params: {
     otherDateCount,
     schoolCount,
     thisWeekCount,
+    otherTotalCount,
   };
 }
 
@@ -925,7 +939,8 @@ function compareCandidateScores(a: CandidateScore, b: CandidateScore): number {
     a.otherWeekTotal - b.otherWeekTotal ||
     a.otherDateCount - b.otherDateCount ||
     a.schoolCount - b.schoolCount ||
-    a.thisWeekCount - b.thisWeekCount
+    a.thisWeekCount - b.thisWeekCount ||
+    a.otherTotalCount - b.otherTotalCount
   );
 }
 
@@ -1132,13 +1147,30 @@ export function syncRollingRotationSchedule(input: SyncRotationScheduleInput): S
   const generatedEntries: RotationScheduleEntry[] = [];
   const dates = listForwardDates(today, horizonDays);
 
+  const remainingCandidateDates = new Map<string, number>();
+  const candidatesByDate = new Map<string, { examiner: RotationExaminerLike; time: string }[]>();
+  for (const date of dates) {
+    if (coveredDates.has(date) || suppressedSet.has(date) || pausedSet.has(date)) continue;
+    const weekday = scaleWeekday(date);
+    if (!normalizedConfig.days.includes(weekday)) continue;
+    if (isSystemDateBlockedForRotation(date, blockedDates, input.systemSettings).blocked) continue;
+    const cands = listCandidatesForDate(date);
+    candidatesByDate.set(date, cands);
+    const seenExaminers = new Set<string>();
+    for (const c of cands) {
+      if (seenExaminers.has(c.examiner.id)) continue;
+      seenExaminers.add(c.examiner.id);
+      remainingCandidateDates.set(c.examiner.id, (remainingCandidateDates.get(c.examiner.id) ?? 0) + 1);
+    }
+  }
+
   for (const date of dates) {
     if (coveredDates.has(date) || suppressedSet.has(date) || pausedSet.has(date)) continue;
     const weekday = scaleWeekday(date);
     if (!normalizedConfig.days.includes(weekday)) continue;
     if (isSystemDateBlockedForRotation(date, blockedDates, input.systemSettings).blocked) continue;
 
-    const candidates = listCandidatesForDate(date);
+    const candidates = candidatesByDate.get(date) ?? listCandidatesForDate(date);
     if (candidates.length === 0) {
       if (baseEligibility.eligible.length > 0) {
         warnings.push(`Sem examinador disponível em ${formatRotationDateBR(date)} (${weekday}) — verifique afastamentos/férias ou horários.`);
@@ -1167,6 +1199,8 @@ export function syncRollingRotationSchedule(input: SyncRotationScheduleInput): S
       if (scoreDiff !== 0) return scoreDiff;
       const lastDiff = (lastDate.get(a.examiner.id) ?? '').localeCompare(lastDate.get(b.examiner.id) ?? '');
       if (lastDiff !== 0) return lastDiff;
+      const remDiff = (remainingCandidateDates.get(a.examiner.id) ?? 0) - (remainingCandidateDates.get(b.examiner.id) ?? 0);
+      if (remDiff !== 0) return remDiff;
       const nameDiff = a.examiner.name.localeCompare(b.examiner.name);
       if (nameDiff !== 0) return nameDiff;
       const timeDiff = a.time.localeCompare(b.time);
@@ -1188,19 +1222,198 @@ export function syncRollingRotationSchedule(input: SyncRotationScheduleInput): S
     if (weekKey) {
       const wkExKey = `${weekKey}|${chosen.examiner.id}`;
       thisWeekCounts.set(wkExKey, (thisWeekCounts.get(wkExKey) ?? 0) + 1);
-      if (chosen.score.otherWeekPresence > 0 && !seenCrossRepeatWarnings.has(wkExKey)) {
-        seenCrossRepeatWarnings.add(wkExKey);
-        const otherNames = [...(crossIndex.weekSchoolNames.get(wkExKey)?.values() ?? [])];
-        warnings.push(
-          `Semana de ${formatRotationDateBR(weekKey)}: ${chosen.examiner.name} também está escalado(a) em ${otherNames.join(', ')} (sem outro examinador livre nessa semana).`,
-        );
-      }
     }
     thisDateCounts.set(`${date}|${chosen.examiner.id}`, (thisDateCounts.get(`${date}|${chosen.examiner.id}`) ?? 0) + 1);
     thisDateTimeCounts.set(`${date}|${chosen.time}|${chosen.examiner.id}`, (thisDateTimeCounts.get(`${date}|${chosen.time}|${chosen.examiner.id}`) ?? 0) + 1);
+
+    const seenForDate = new Set<string>();
+    for (const c of candidates) {
+      if (seenForDate.has(c.examiner.id)) continue;
+      seenForDate.add(c.examiner.id);
+      remainingCandidateDates.set(c.examiner.id, Math.max(0, (remainingCandidateDates.get(c.examiner.id) ?? 0) - 1));
+    }
   }
 
-  const finalEntries = [...keptEntries, ...generatedEntries].sort(
+  const finalEntries = [...keptEntries, ...generatedEntries];
+
+  // Reequilibra entradas automáticas futuras (priorizando datas mais distantes) quando há diferença >= 2 entre examinadores elegíveis
+  // — por exemplo, quando um novo examinador cadastra datas disponíveis ou datas antigas expiram de forma assimétrica.
+  if (baseEligibility.eligible.length > 1 && finalEntries.length > 1) {
+    const generatedSet = new Set(generatedEntries);
+    const maxRebalanceSteps = finalEntries.length * 2;
+    for (let step = 0; step < maxRebalanceSteps; step++) {
+      let bestSwap: {
+        entryIndex: number;
+        candExaminer: RotationExaminerLike;
+        candTime: string;
+        candScore: CandidateScore;
+        gap: number;
+        date: string;
+      } | null = null;
+
+      for (let i = 0; i < finalEntries.length; i++) {
+        const entry = finalEntries[i];
+        if (!entry || entry.manual || entry.date > maxDate || entry.date < today) continue;
+        const ownerCount = counts.get(entry.examiner) ?? 0;
+        const candidates = listCandidatesForDate(entry.date);
+        if (candidates.length <= 1) continue;
+
+        const weekKey = getRotationWeekKey(entry.date);
+        const ownerNormTime = normalizeScaleTime(entry.time);
+        const ownerWeekKey = weekKey ? `${weekKey}|${entry.examiner}` : '';
+        const ownerDateKey = `${entry.date}|${entry.examiner}`;
+        const ownerDtKey = `${entry.date}|${ownerNormTime}|${entry.examiner}`;
+
+        // Simula remoção temporária da vaga atual para avaliar conflitos e pontuações sem auto-interferência
+        counts.set(entry.examiner, Math.max(0, ownerCount - 1));
+        if (ownerWeekKey) thisWeekCounts.set(ownerWeekKey, Math.max(0, (thisWeekCounts.get(ownerWeekKey) ?? 0) - 1));
+        thisDateCounts.set(ownerDateKey, Math.max(0, (thisDateCounts.get(ownerDateKey) ?? 0) - 1));
+        if (isValidScaleTime(ownerNormTime)) {
+          thisDateTimeCounts.set(ownerDtKey, Math.max(0, (thisDateTimeCounts.get(ownerDtKey) ?? 0) - 1));
+        }
+
+        const ownerExObj = examinerMap.get(entry.examiner);
+        const ownerScore = ownerExObj
+          ? scoreRotationCandidate({
+              examiner: ownerExObj,
+              date: entry.date,
+              time: ownerNormTime,
+              weekKey,
+              crossIndex,
+              schoolCounts: counts,
+              thisWeekCounts,
+              thisDateCounts,
+              thisDateTimeCounts,
+            })
+          : null;
+
+        for (const cand of candidates) {
+          if (cand.examiner.id === entry.examiner) continue;
+          const candCount = counts.get(cand.examiner.id) ?? 0;
+          const gap = ownerCount - candCount;
+          if (gap < 2) continue;
+
+          const candScore = scoreRotationCandidate({
+            examiner: cand.examiner,
+            date: entry.date,
+            time: cand.time,
+            weekKey,
+            crossIndex,
+            schoolCounts: counts,
+            thisWeekCounts,
+            thisDateCounts,
+            thisDateTimeCounts,
+          });
+
+          if (ownerScore) {
+            const worsensConflict =
+              candScore.sameDateTime > ownerScore.sameDateTime ||
+              candScore.exceedsPerDay > ownerScore.exceedsPerDay ||
+              candScore.otherWeekPresence > ownerScore.otherWeekPresence ||
+              candScore.otherDateCount > ownerScore.otherDateCount;
+            if (worsensConflict) continue;
+          } else if (candScore.sameDateTime > 0 || candScore.exceedsPerDay > 0) {
+            continue;
+          }
+
+          if (!bestSwap) {
+            bestSwap = { entryIndex: i, candExaminer: cand.examiner, candTime: cand.time, candScore, gap, date: entry.date };
+          } else {
+            const cmp =
+              candScore.sameDateTime - bestSwap.candScore.sameDateTime ||
+              candScore.exceedsPerDay - bestSwap.candScore.exceedsPerDay ||
+              candScore.otherWeekPresence - bestSwap.candScore.otherWeekPresence ||
+              candScore.otherWeekTotal - bestSwap.candScore.otherWeekTotal ||
+              candScore.otherDateCount - bestSwap.candScore.otherDateCount ||
+              candScore.schoolCount - bestSwap.candScore.schoolCount ||
+              candScore.thisWeekCount - bestSwap.candScore.thisWeekCount ||
+              candScore.otherTotalCount - bestSwap.candScore.otherTotalCount ||
+              bestSwap.gap - gap ||
+              entry.date.localeCompare(bestSwap.date) * -1 ||
+              cand.examiner.name.localeCompare(bestSwap.candExaminer.name) ||
+              cand.time.localeCompare(bestSwap.candTime);
+            if (cmp < 0) {
+              bestSwap = { entryIndex: i, candExaminer: cand.examiner, candTime: cand.time, candScore, gap, date: entry.date };
+            }
+          }
+        }
+
+        // Restaura contadores antes de seguir para o próximo item
+        counts.set(entry.examiner, ownerCount);
+        if (ownerWeekKey) thisWeekCounts.set(ownerWeekKey, (thisWeekCounts.get(ownerWeekKey) ?? 0) + 1);
+        thisDateCounts.set(ownerDateKey, (thisDateCounts.get(ownerDateKey) ?? 0) + 1);
+        if (isValidScaleTime(ownerNormTime)) {
+          thisDateTimeCounts.set(ownerDtKey, (thisDateTimeCounts.get(ownerDtKey) ?? 0) + 1);
+        }
+      }
+
+      if (!bestSwap) break;
+
+      const target = finalEntries[bestSwap.entryIndex];
+      const oldEx = target.examiner;
+      const oldTime = normalizeScaleTime(target.time);
+      const wk = getRotationWeekKey(target.date);
+
+      counts.set(oldEx, Math.max(0, (counts.get(oldEx) ?? 0) - 1));
+      counts.set(bestSwap.candExaminer.id, (counts.get(bestSwap.candExaminer.id) ?? 0) + 1);
+      if (wk) {
+        const oldWkKey = `${wk}|${oldEx}`;
+        const newWkKey = `${wk}|${bestSwap.candExaminer.id}`;
+        thisWeekCounts.set(oldWkKey, Math.max(0, (thisWeekCounts.get(oldWkKey) ?? 0) - 1));
+        thisWeekCounts.set(newWkKey, (thisWeekCounts.get(newWkKey) ?? 0) + 1);
+      }
+      thisDateCounts.set(`${target.date}|${oldEx}`, Math.max(0, (thisDateCounts.get(`${target.date}|${oldEx}`) ?? 0) - 1));
+      thisDateCounts.set(`${target.date}|${bestSwap.candExaminer.id}`, (thisDateCounts.get(`${target.date}|${bestSwap.candExaminer.id}`) ?? 0) + 1);
+      if (isValidScaleTime(oldTime)) {
+        thisDateTimeCounts.set(`${target.date}|${oldTime}|${oldEx}`, Math.max(0, (thisDateTimeCounts.get(`${target.date}|${oldTime}|${oldEx}`) ?? 0) - 1));
+      }
+      thisDateTimeCounts.set(`${target.date}|${bestSwap.candTime}|${bestSwap.candExaminer.id}`, (thisDateTimeCounts.get(`${target.date}|${bestSwap.candTime}|${bestSwap.candExaminer.id}`) ?? 0) + 1);
+
+      const updatedEntry: RotationScheduleEntry = {
+        ...target,
+        examiner: bestSwap.candExaminer.id,
+        time: bestSwap.candTime,
+        manual: false,
+      };
+      if (generatedSet.has(target)) {
+        generatedSet.delete(target);
+        generatedSet.add(updatedEntry);
+      }
+      finalEntries[bestSwap.entryIndex] = updatedEntry;
+    }
+
+    for (const entry of finalEntries) {
+      if (!generatedSet.has(entry) || !entry.examiner) continue;
+      const wk = getRotationWeekKey(entry.date);
+      if (!wk) continue;
+      const wkExKey = `${wk}|${entry.examiner}`;
+      const otherNames = [...(crossIndex.weekSchoolNames.get(wkExKey)?.values() ?? [])];
+      if (otherNames.length > 0 && !seenCrossRepeatWarnings.has(wkExKey)) {
+        seenCrossRepeatWarnings.add(wkExKey);
+        const exName = examinerMap.get(entry.examiner)?.name ?? entry.examiner;
+        warnings.push(
+          `Semana de ${formatRotationDateBR(wk)}: ${exName} também está escalado(a) em ${otherNames.join(', ')} (sem outro examinador livre nessa semana).`,
+        );
+      }
+    }
+  } else {
+    for (const entry of generatedEntries) {
+      if (!entry.examiner) continue;
+      const wk = getRotationWeekKey(entry.date);
+      if (!wk) continue;
+      const wkExKey = `${wk}|${entry.examiner}`;
+      const otherNames = [...(crossIndex.weekSchoolNames.get(wkExKey)?.values() ?? [])];
+      if (otherNames.length > 0 && !seenCrossRepeatWarnings.has(wkExKey)) {
+        seenCrossRepeatWarnings.add(wkExKey);
+        const exName = examinerMap.get(entry.examiner)?.name ?? entry.examiner;
+        warnings.push(
+          `Semana de ${formatRotationDateBR(wk)}: ${exName} também está escalado(a) em ${otherNames.join(', ')} (sem outro examinador livre nessa semana).`,
+        );
+      }
+    }
+  }
+
+  finalEntries.sort(
     (a, b) => a.date.localeCompare(b.date) || a.time.localeCompare(b.time),
   );
 

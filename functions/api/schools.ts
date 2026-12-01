@@ -22,6 +22,7 @@ import {
 } from '../_cnh-auto-bancas.js';
 import {
   cleanupDerivedSchedulesOnSchoolDelete,
+  syncAllRotationSchedulesOnDb,
   syncDerivedSchedulesOnSchoolUpdate,
 } from '../_school-sync-propagation.js';
 
@@ -56,9 +57,23 @@ export const onRequest: PagesFunction<{ DATABASE_URL: string }> = async ({ reque
     const method = request.method;
     const query = getQuery(request.url);
 
+    const rotationSyncTables = {
+      drivingSchools,
+      examiners,
+      cities,
+      blockedDates,
+      systemSettings,
+      examSchedules,
+      cfcScheduleSlots,
+      cfcRequests,
+      cnhbrasilRequests,
+      examLocations,
+    };
+
     if (method === 'GET') {
       await ensureSchema(db);
-      return json(await db.select().from(drivingSchools));
+      const { schools } = await syncAllRotationSchedulesOnDb(db, rotationSyncTables);
+      return json(schools);
     }
 
     if (method === 'POST') {
@@ -72,6 +87,7 @@ export const onRequest: PagesFunction<{ DATABASE_URL: string }> = async ({ reque
       const conflict = cnhSchoolScaleConflict({ ...body, id: undefined }, await db.select().from(drivingSchools));
       if (conflict) return error(conflict, 409);
       const newItem = await db.insert(drivingSchools).values({ id: crypto.randomUUID(), ...body }).returning();
+      await syncAllRotationSchedulesOnDb(db, rotationSyncTables);
       await syncCnhRotationBancasOnDb(db, {
         drivingSchools,
         examSchedules,
@@ -120,6 +136,7 @@ export const onRequest: PagesFunction<{ DATABASE_URL: string }> = async ({ reque
         },
         { currentSchool: current, updatedSchool },
       );
+      await syncAllRotationSchedulesOnDb(db, rotationSyncTables);
       await syncCnhRotationBancasOnDb(db, {
         drivingSchools,
         examSchedules,

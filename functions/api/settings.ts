@@ -1,8 +1,20 @@
 // functions/api/settings.ts  →  GET|PUT /api/settings
 import { getDb, json, error, parseBody } from '../_db.js';
-import { systemSettings } from '../../db/schema.js';
+import {
+  systemSettings,
+  drivingSchools,
+  examiners,
+  cities,
+  blockedDates,
+  examSchedules,
+  cfcScheduleSlots,
+  cfcRequests,
+  cnhbrasilRequests,
+  examLocations,
+} from '../../db/schema.js';
 import { eq, sql } from 'drizzle-orm';
 import { cpfSettingError } from '../_cpf-lookup.js';
+import { syncAllRotationSchedulesOnDb } from '../_school-sync-propagation.js';
 
 const DEFAULT_AGENCY = 'Detran de Balneário Camboriú';
 const DEFAULT_ADDR = 'Av. do Estado Dalmo Vieira, 4281 - Centro, Balneário Camboriú - SC';
@@ -59,6 +71,18 @@ export const onRequest: PagesFunction<{ DATABASE_URL: string }> = async ({ reque
       let result;
       if (existing.length === 0) result = await db.insert(systemSettings).values({ id: 1, ...valid }).returning();
       else result = await db.update(systemSettings).set(valid).where(eq(systemSettings.id, 1)).returning();
+      await syncAllRotationSchedulesOnDb(db, {
+        drivingSchools,
+        examiners,
+        cities,
+        blockedDates,
+        systemSettings,
+        examSchedules,
+        cfcScheduleSlots,
+        cfcRequests,
+        cnhbrasilRequests,
+        examLocations,
+      });
       return json(result[0]);
     }
 

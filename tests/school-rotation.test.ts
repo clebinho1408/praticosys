@@ -1459,6 +1459,113 @@ test('syncRollingRotationSchedule reads strictly from examiner availableDates an
   );
 });
 
+test('rebalances skewed future auto entries fairly when a new examiner adds availableDates while preserving manual overrides', () => {
+  const exA = makeExaminer('ex-a', {
+    name: 'ALICE',
+    rotationAvailability: {
+      schoolIds: ['sch-1'],
+      days: ['SEG', 'QUA'],
+      defaultTime: '10:00',
+      examsPerDay: 1 as const,
+    },
+  });
+  const exB = makeExaminer('ex-b', {
+    name: 'BRUNO',
+    rotationAvailability: {
+      schoolIds: ['sch-1'],
+      days: ['SEG', 'QUA'],
+      defaultTime: '14:00',
+      examsPerDay: 1 as const,
+    },
+  });
 
+  // Inicialmente apenas ex-a e ex-b tinham datas para os próximos 30 dias (4 cada)
+  const initial = syncRollingRotationSchedule({
+    currentSchoolId: 'sch-1',
+    schoolCity: 'ITAPEMA',
+    config: { days: ['SEG', 'QUA'], startTime: '08:00', endTime: '18:00' },
+    examiners: [exA, exB],
+    cities,
+    today: '2026-11-23',
+    horizonDays: 25,
+  });
+  assert.equal(initial.entries.length, 8);
 
+  // Marca a primeira entrada (2026-11-23) como manual para garantir que não será movida no reequilíbrio
+  const withManual = initial.entries.map((e, idx) =>
+    idx === 0 ? { ...e, manual: true } : e,
+  );
 
+  // Novo examinador (CARLOS) entra no rodízio com datas disponíveis cadastradas em Examinadores -> Rodízio (incluindo formato ISO)
+  const exC = makeExaminer('ex-c', {
+    name: 'CARLOS',
+    rotationAvailability: {
+      schoolIds: ['sch-1'],
+      availableDates: expandAvailableDates(['SEG', 'QUA'], ['15:00']).map((s, idx) =>
+        idx === 0 ? { ...s, date: `${s.date}T12:00:00Z` } : s,
+      ),
+    },
+  });
+
+  const rebalanced = syncRollingRotationSchedule({
+    currentSchoolId: 'sch-1',
+    schoolCity: 'ITAPEMA',
+    config: { days: ['SEG', 'QUA'], startTime: '08:00', endTime: '18:00' },
+    existingEntries: withManual,
+    examiners: [exA, exB, exC],
+    cities,
+    today: '2026-11-23',
+    horizonDays: 25,
+  });
+
+  assert.equal(rebalanced.entries[0].manual, true);
+  assert.equal(rebalanced.entries[0].examiner, withManual[0].examiner);
+
+  const countA = rebalanced.entries.filter(e => e.examiner === 'ex-a').length;
+  const countB = rebalanced.entries.filter(e => e.examiner === 'ex-b').length;
+  const countC = rebalanced.entries.filter(e => e.examiner === 'ex-c').length;
+  const counts = [countA, countB, countC];
+  assert.equal(countA + countB + countC, 8);
+  assert.ok(
+    Math.max(...counts) - Math.min(...counts) <= 1,
+    `Distribuição esperada (diferença <= 1), obtida: A=${countA}, B=${countB}, C=${countC}`,
+  );
+  assert.ok(rebalanced.entries.some(e => e.examiner === 'ex-c' && e.time === '15:00'));
+});
+
+test('allocates scarce availableDates fairly even when an examiner is only free on early dates', () => {
+  const exA = makeExaminer('ex-a', {
+    name: 'ALICE',
+    rotationAvailability: {
+      schoolIds: ['sch-1'],
+      days: ['SEG', 'QUA'],
+      defaultTime: '10:00',
+      examsPerDay: 1 as const,
+    },
+  });
+  const exZeca = makeExaminer('ex-z', {
+    name: 'ZECA',
+    rotationAvailability: {
+      schoolIds: ['sch-1'],
+      availableDates: [
+        { id: 'z1', date: '2026-11-23', time: '11:00', createdAt: '2026-11-20T12:00:00Z' },
+        { id: 'z2', date: '2026-11-25', time: '11:00', createdAt: '2026-11-20T12:00:00Z' },
+      ],
+    },
+  });
+
+  const synced = syncRollingRotationSchedule({
+    currentSchoolId: 'sch-1',
+    schoolCity: 'ITAPEMA',
+    config: { days: ['SEG', 'QUA'], startTime: '08:00', endTime: '18:00' },
+    examiners: [exA, exZeca],
+    cities,
+    today: '2026-11-23',
+    horizonDays: 25,
+  });
+
+  const zecaCount = synced.entries.filter(e => e.examiner === 'ex-z').length;
+  const aliceCount = synced.entries.filter(e => e.examiner === 'ex-a').length;
+  assert.equal(zecaCount, 2, `ZECA deveria receber ambas as datas disponíveis (recebeu ${zecaCount})`);
+  assert.equal(aliceCount, 6);
+});

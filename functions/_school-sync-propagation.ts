@@ -6,10 +6,16 @@ import {
   normalizeScaleTime,
   resolveSchoolScaleForDate,
 } from './_school-schedule.js';
-import { isSystemDateBlockedForRotation } from './_school-rotation.js';
+import {
+  isActiveRotationSchool,
+  isSystemDateBlockedForRotation,
+  syncAllSchoolsRotationSchedules,
+} from './_school-rotation.js';
 import {
   calculateScheduleStatus,
   isSchoolEligibleForCnhAutoBancas,
+  mergePreservedAutoCnhBancaLinks,
+  syncCnhRotationBancasOnDb,
   type AutoCnhBancaLink,
 } from './_cnh-auto-bancas.js';
 import { cnhBancaConflict } from './_cnh-time-conflicts.js';
@@ -610,3 +616,87 @@ export async function cleanupDerivedSchedulesOnSchoolDelete(
 
   return { deletedSlotIds, deletedBancaIds };
 }
+
+export interface RotationDbSyncTables extends SchoolSyncTables {
+  cities: any;
+  examLocations?: any;
+}
+
+let _rotationDbMutex: Promise<void> = Promise.resolve();
+
+export async function syncAllRotationSchedulesOnDb(
+  db: any,
+  tables: RotationDbSyncTables,
+  options?: {
+    today?: string;
+    now?: Date;
+    forceRebalanceAuto?: boolean;
+  },
+): Promise<{ schools: any[]; updatedSchoolIds: string[] }> {
+  let result: { schools: any[]; updatedSchoolIds: string[] } = { schools: [], updatedSchoolIds: [] };
+
+  const run = async () => {
+    const now = options?.now ?? new Date();
+    const today = options?.today && isCalendarDate(options.today) ? options.today : businessDate(now);
+    const allSchools = (await db.select().from(tables.drivingSchools)) as any[];
+
+    if (!allSchools.some(isActiveRotationSchool)) {
+      result = { schools: allSchools, updatedSchoolIds: [] };
+      return;
+    }
+
+    const [examinerRows, cityRows, blockedRows, settingsRows] = await Promise.all([
+      db.select().from(tables.examiners),
+      db.select().from(tables.cities),
+      db.select().from(tables.blockedDates),
+      db.select().from(tables.systemSettings),
+    ]);
+
+    const { updates } = syncAllSchoolsRotationSchedules({
+      schools: allSchools,
+      examiners: examinerRows ?? [],
+      cities: cityRows ?? [],
+      blockedDates: blockedRows ?? [],
+      systemSettings: settingsRows?.[0] ?? null,
+      today,
+      forceRebalanceAuto: options?.forceRebalanceAuto,
+    });
+
+    if (updates.length === 0) {
+      result = { schools: allSchools, updatedSchoolIds: [] };
+      return;
+    }
+
+    const updatedSchoolIds: string[] = [];
+    for (const u of updates) {
+      const current = allSchools.find(s => s.id === u.id);
+      if (!current) continue;
+      const nextMain = mergePreservedAutoCnhBancaLinks(u.mainSchedule, current.mainSchedule);
+      await db
+        .update(tables.drivingSchools)
+        .set({ mainSchedule: nextMain })
+        .where(eq(tables.drivingSchools.id, u.id));
+      const updatedSchool = { ...current, mainSchedule: nextMain };
+      await syncDerivedSchedulesOnSchoolUpdate(db, tables, {
+        currentSchool: current,
+        updatedSchool,
+        today,
+        now,
+      });
+      updatedSchoolIds.push(u.id);
+    }
+
+    if (tables.examLocations && tables.examSchedules) {
+      await syncCnhRotationBancasOnDb(db, tables as any, { now });
+    }
+
+    const freshSchools = (await db.select().from(tables.drivingSchools)) as any[];
+    result = { schools: freshSchools, updatedSchoolIds };
+  };
+
+  const next = _rotationDbMutex.then(run, run);
+  _rotationDbMutex = next.then(() => undefined, () => undefined);
+  await next;
+  return result;
+}
+

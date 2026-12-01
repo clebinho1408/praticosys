@@ -1,7 +1,19 @@
 // functions/api/blocked-dates.ts  →  GET|POST|PUT|DELETE /api/blocked-dates
 import { getDb, json, error, parseBody, getQuery } from '../_db.js';
-import { blockedDates } from '../../db/schema.js';
+import {
+  blockedDates,
+  drivingSchools,
+  examiners,
+  cities,
+  systemSettings,
+  examSchedules,
+  cfcScheduleSlots,
+  cfcRequests,
+  cnhbrasilRequests,
+  examLocations,
+} from '../../db/schema.js';
 import { eq } from 'drizzle-orm';
+import { syncAllRotationSchedulesOnDb } from '../_school-sync-propagation.js';
 
 export const onRequest: PagesFunction<{ DATABASE_URL: string }> = async ({ request, env }) => {
   try {
@@ -11,6 +23,19 @@ export const onRequest: PagesFunction<{ DATABASE_URL: string }> = async ({ reque
 
     if (method === 'GET') return json(await db.select().from(blockedDates).orderBy(blockedDates.date));
 
+    const rotationSyncTables = {
+      drivingSchools,
+      examiners,
+      cities,
+      blockedDates,
+      systemSettings,
+      examSchedules,
+      cfcScheduleSlots,
+      cfcRequests,
+      cnhbrasilRequests,
+      examLocations,
+    };
+
     if (method === 'POST') {
       const body = await parseBody<any>(request);
       if (!body.date) return error('Data é obrigatória', 400);
@@ -18,6 +43,7 @@ export const onRequest: PagesFunction<{ DATABASE_URL: string }> = async ({ reque
       if (existing.length > 0) return error('Esta data já está bloqueada', 400);
       const newRow = { id: crypto.randomUUID(), date: body.date, description: body.description || '', isHoliday: !!body.isHoliday, createdAt: new Date() };
       await db.insert(blockedDates).values(newRow);
+      await syncAllRotationSchedulesOnDb(db, rotationSyncTables);
       return json(newRow, 201);
     }
 
@@ -26,6 +52,7 @@ export const onRequest: PagesFunction<{ DATABASE_URL: string }> = async ({ reque
       if (!id) return error('ID obrigatório', 400);
       const body = await parseBody<any>(request);
       await db.update(blockedDates).set(body).where(eq(blockedDates.id, id));
+      await syncAllRotationSchedulesOnDb(db, rotationSyncTables);
       return json({ success: true });
     }
 
@@ -33,6 +60,7 @@ export const onRequest: PagesFunction<{ DATABASE_URL: string }> = async ({ reque
       const id = query.id;
       if (!id) return error('ID obrigatório', 400);
       await db.delete(blockedDates).where(eq(blockedDates.id, id));
+      await syncAllRotationSchedulesOnDb(db, rotationSyncTables);
       return json({ success: true });
     }
 

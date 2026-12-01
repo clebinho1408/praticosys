@@ -9,6 +9,8 @@ import {
   cnhbrasilRequests,
   blockedDates,
   systemSettings,
+  cities,
+  examLocations,
 } from '../db/schema.js';
 import {
   buildExaminerUpcomingSchedules,
@@ -22,6 +24,7 @@ import {
 import { sanitizeAdminExaminerRotationAvailability } from '../functions/_examiner-self-rotation.js';
 import {
   cleanupDerivedSchedulesOnSchoolDelete,
+  syncAllRotationSchedulesOnDb,
   syncDerivedSchedulesOnSchoolUpdate,
 } from '../functions/_school-sync-propagation.js';
 
@@ -34,6 +37,8 @@ function createMemoryDb(seed: {
   cnhbrasilRequests?: any[];
   blockedDates?: any[];
   systemSettings?: any[];
+  cities?: any[];
+  examLocations?: any[];
 }) {
   const store = new Map<any, any[]>([
     [drivingSchools, [...(seed.drivingSchools ?? [])]],
@@ -44,6 +49,8 @@ function createMemoryDb(seed: {
     [cnhbrasilRequests, [...(seed.cnhbrasilRequests ?? [])]],
     [blockedDates, [...(seed.blockedDates ?? [])]],
     [systemSettings, [...(seed.systemSettings ?? [])]],
+    [cities, [...(seed.cities ?? [])]],
+    [examLocations, [...(seed.examLocations ?? [])]],
   ]);
 
   const matchEq = (table: any, row: any, whereClause: any): boolean => {
@@ -672,4 +679,99 @@ test('resolveExaminerAvailableTimeForSelectedDate returns examiner available tim
   );
 });
 
+test('syncAllRotationSchedulesOnDb rolls expired dates into the 30-day window and rebalances fairly when examiner availability changes', async () => {
+  const db = createMemoryDb({
+    cities: [{ id: 'c1', name: 'ITAPEMA' }],
+    drivingSchools: [
+      {
+        id: 'sch-1',
+        name: 'AUTOESCOLA MODELO',
+        city: 'ITAPEMA',
+        examRotation: true,
+        cnhBrasilProfile: false,
+        mainSchedule: {
+          active: true,
+          days: ['SEG'],
+          slots: [],
+          rotationConfig: { days: ['SEG'], startTime: '08:00', endTime: '17:00' },
+          rotationEntries: [
+            // Data vencida que deve ser removida ao avançar o dia
+            { id: 'past-1', date: '2026-11-16', time: '09:00', examiner: 'ex-1', manual: false },
+            // Datas futuras apenas com ex-1 antes de ex-2 entrar no rodízio
+            { id: 'f-1', date: '2026-11-23', time: '09:00', examiner: 'ex-1', manual: false },
+            { id: 'f-2', date: '2026-11-30', time: '09:00', examiner: 'ex-1', manual: false },
+            { id: 'f-3', date: '2026-12-07', time: '09:00', examiner: 'ex-1', manual: false },
+          ],
+        },
+        provisionalSchedule: { active: false, specificDates: [] },
+      },
+    ],
+    examiners: [
+      {
+        id: 'ex-1',
+        name: 'EXAMINADOR UM',
+        examRotation: true,
+        canExamCommon: true,
+        blockedPeriods: [],
+        rotationAvailability: {
+          schoolIds: ['sch-1'],
+          availableDates: [
+            { id: 'a1', date: '2026-11-23', time: '09:00', createdAt: '2026-11-10T10:00:00Z' },
+            { id: 'a2', date: '2026-11-30', time: '09:00', createdAt: '2026-11-10T10:00:00Z' },
+            { id: 'a3', date: '2026-12-07', time: '09:00', createdAt: '2026-11-10T10:00:00Z' },
+            { id: 'a4', date: '2026-12-14', time: '09:00', createdAt: '2026-11-10T10:00:00Z' },
+            { id: 'a5', date: '2026-12-21', time: '09:00', createdAt: '2026-11-10T10:00:00Z' },
+          ],
+        },
+      },
+      {
+        id: 'ex-2',
+        name: 'EXAMINADOR DOIS',
+        examRotation: true,
+        canExamCommon: true,
+        blockedPeriods: [],
+        rotationAvailability: {
+          schoolIds: ['sch-1'],
+          availableDates: [
+            { id: 'b1', date: '2026-11-23', time: '14:00', createdAt: '2026-11-20T10:00:00Z' },
+            { id: 'b2', date: '2026-11-30', time: '14:00', createdAt: '2026-11-20T10:00:00Z' },
+            { id: 'b3', date: '2026-12-07', time: '14:00', createdAt: '2026-11-20T10:00:00Z' },
+            { id: 'b4', date: '2026-12-14', time: '14:00', createdAt: '2026-11-20T10:00:00Z' },
+            { id: 'b5', date: '2026-12-21', time: '14:00', createdAt: '2026-11-20T10:00:00Z' },
+          ],
+        },
+      },
+    ],
+  });
+
+  const tables = {
+    drivingSchools,
+    examiners,
+    cities,
+    blockedDates,
+    systemSettings,
+    examSchedules,
+    cfcScheduleSlots,
+    cfcRequests,
+    cnhbrasilRequests,
+    examLocations,
+  };
+
+  const firstRun = await syncAllRotationSchedulesOnDb(db, tables, { today: '2026-11-23' });
+  assert.deepEqual(firstRun.updatedSchoolIds, ['sch-1']);
+
+  const entries = firstRun.schools[0].mainSchedule.rotationEntries;
+  assert.equal(entries.some((e: any) => e.date === '2026-11-16'), false, 'Data vencida removida');
+  assert.equal(entries.some((e: any) => e.date === '2026-12-14'), true, 'Nova data dentro dos +30 dias criada');
+  assert.equal(entries.some((e: any) => e.date === '2026-12-21'), true, 'Última segunda dos +30 dias criada');
+
+  const count1 = entries.filter((e: any) => e.examiner === 'ex-1').length;
+  const count2 = entries.filter((e: any) => e.examiner === 'ex-2').length;
+  assert.equal(count1 + count2, 5);
+  assert.ok(Math.abs(count1 - count2) <= 1, `Distribuição desigual: ex1=${count1}, ex2=${count2}`);
+
+  // Segunda execução na mesma data não deve gerar alterações extras
+  const secondRun = await syncAllRotationSchedulesOnDb(db, tables, { today: '2026-11-23' });
+  assert.deepEqual(secondRun.updatedSchoolIds, []);
+});
 

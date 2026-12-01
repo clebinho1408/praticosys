@@ -16,7 +16,11 @@ import { applyExaminerSelfRotationUpdate, sanitizeAdminExaminerRotationAvailabil
 // @ts-ignore Shared school rotation helpers.
 import { getExaminerMaxPerDayForDate, getExaminerRotationTimesForDate, isExaminerEligibleForSchool } from "../../../../functions/_school-rotation.js";
 // @ts-ignore Shared school update propagation to confirmed slots and CNH bancas.
-import { cleanupDerivedSchedulesOnSchoolDelete, syncDerivedSchedulesOnSchoolUpdate } from "../../../../functions/_school-sync-propagation.js";
+import {
+  cleanupDerivedSchedulesOnSchoolDelete,
+  syncAllRotationSchedulesOnDb,
+  syncDerivedSchedulesOnSchoolUpdate,
+} from "../../../../functions/_school-sync-propagation.js";
 // @ts-ignore Shared instructor vehicle synchronization planner.
 import { planInstructorVehicleSync } from "../../../../functions/_instructor-vehicles.js";
 import { db } from "@workspace/db";
@@ -457,9 +461,25 @@ router.delete("/users", async (req, res) => {
   } catch (err: any) { return res.status(500).json({ error: err.message }); }
 });
 
+const rotationSyncTables = {
+  drivingSchools,
+  examiners,
+  cities,
+  blockedDates,
+  systemSettings,
+  examSchedules,
+  cfcScheduleSlots,
+  cfcRequests,
+  cnhbrasilRequests,
+  examLocations,
+};
+
 // ─── SCHOOLS ──────────────────────────────────────────────────────────────────
 router.get("/schools", async (_req, res) => {
-  try { return res.json(await db.select().from(drivingSchools)); }
+  try {
+    const { schools } = await syncAllRotationSchedulesOnDb(db, rotationSyncTables);
+    return res.json(schools);
+  }
   catch (err: any) { return res.status(500).json({ error: err.message }); }
 });
 router.post("/schools", async (req, res) => {
@@ -472,6 +492,7 @@ router.post("/schools", async (req, res) => {
     const conflict = cnhSchoolScaleConflict({ ...req.body, id: undefined }, await db.select().from(drivingSchools));
     if (conflict) return res.status(409).json({ error: conflict });
     const item = await db.insert(drivingSchools).values({ id: crypto.randomUUID(), ...req.body }).returning();
+    await syncAllRotationSchedulesOnDb(db, rotationSyncTables);
     const synced = await syncCnhRotationBancasOnDb(db, {
       drivingSchools, examSchedules, examiners, cities, examLocations, blockedDates, systemSettings,
     });
@@ -508,6 +529,7 @@ router.put("/schools", async (req, res) => {
       },
       { currentSchool: current, updatedSchool },
     );
+    await syncAllRotationSchedulesOnDb(db, rotationSyncTables);
     await syncCnhRotationBancasOnDb(db, {
       drivingSchools, examSchedules, examiners, cities, examLocations, blockedDates, systemSettings,
     });
@@ -553,6 +575,10 @@ router.post("/examiners", async (req, res) => {
       body.rotationAvailability = sanitizeAdminExaminerRotationAvailability(body.rotationAvailability);
     }
     const item = await db.insert(examiners).values({ id: crypto.randomUUID(), ...body }).returning();
+    const rotSync = await syncAllRotationSchedulesOnDb(db, rotationSyncTables);
+    if (rotSync.updatedSchoolIds.length > 0) {
+      broadcast("schedules_updated", { schoolIds: rotSync.updatedSchoolIds });
+    }
     return res.json(item[0]);
   } catch (err: any) { return res.status(500).json({ error: err.message }); }
 });
@@ -571,6 +597,10 @@ router.put("/examiners", async (req, res) => {
         req.body.rotationAvailability,
       );
       if (result.error) return res.status(result.status).json({ error: result.error });
+      const rotSync = await syncAllRotationSchedulesOnDb(db, rotationSyncTables);
+      if (rotSync.updatedSchoolIds.length > 0) {
+        broadcast("schedules_updated", { schoolIds: rotSync.updatedSchoolIds });
+      }
       broadcast("requests_updated", { examinerId: sessionUser.examinerId });
       return res.json(result.updated);
     }
@@ -583,6 +613,10 @@ router.put("/examiners", async (req, res) => {
       );
     }
     const item = await db.update(examiners).set(updates).where(eq(examiners.id, id)).returning();
+    const rotSync = await syncAllRotationSchedulesOnDb(db, rotationSyncTables);
+    if (rotSync.updatedSchoolIds.length > 0) {
+      broadcast("schedules_updated", { schoolIds: rotSync.updatedSchoolIds });
+    }
     return res.json(item[0]);
   } catch (err: any) { return res.status(500).json({ error: err.message }); }
 });
@@ -591,6 +625,10 @@ router.delete("/examiners", async (req, res) => {
   try {
     const { id } = req.query as any;
     await db.delete(examiners).where(eq(examiners.id, id));
+    const rotSync = await syncAllRotationSchedulesOnDb(db, rotationSyncTables);
+    if (rotSync.updatedSchoolIds.length > 0) {
+      broadcast("schedules_updated", { schoolIds: rotSync.updatedSchoolIds });
+    }
     return res.json({ success: true });
   } catch (err: any) { return res.status(500).json({ error: err.message }); }
 });
@@ -1222,9 +1260,17 @@ router.put("/settings", async (req, res) => {
     const existing = await db.select().from(systemSettings).where(eq(systemSettings.id, 1));
     if (existing.length === 0) {
       const item = await db.insert(systemSettings).values({ id: 1, ...updates }).returning();
+      const rotSync = await syncAllRotationSchedulesOnDb(db, rotationSyncTables);
+      if (rotSync.updatedSchoolIds.length > 0) {
+        broadcast("schedules_updated", { schoolIds: rotSync.updatedSchoolIds });
+      }
       return res.json(item[0]);
     }
     const item = await db.update(systemSettings).set(updates).where(eq(systemSettings.id, 1)).returning();
+    const rotSync = await syncAllRotationSchedulesOnDb(db, rotationSyncTables);
+    if (rotSync.updatedSchoolIds.length > 0) {
+      broadcast("schedules_updated", { schoolIds: rotSync.updatedSchoolIds });
+    }
     return res.json(item[0]);
   } catch (err: any) { return res.status(500).json({ error: err.message }); }
 });
@@ -1242,6 +1288,10 @@ router.post("/blocked-dates", async (req, res) => {
     if (existing.length > 0) return res.status(400).json({ error: "Data já bloqueada" });
     const item = { id: crypto.randomUUID(), date, description: description || "", isHoliday: !!isHoliday, createdAt: new Date() };
     await db.insert(blockedDates).values(item);
+    const rotSync = await syncAllRotationSchedulesOnDb(db, rotationSyncTables);
+    if (rotSync.updatedSchoolIds.length > 0) {
+      broadcast("schedules_updated", { schoolIds: rotSync.updatedSchoolIds });
+    }
     return res.status(201).json(item);
   } catch (err: any) { return res.status(500).json({ error: err.message }); }
 });
@@ -1250,6 +1300,10 @@ router.put("/blocked-dates", async (req, res) => {
     const { id } = req.query as any;
     if (!id) return res.status(400).json({ error: "ID required" });
     await db.update(blockedDates).set(req.body).where(eq(blockedDates.id, id));
+    const rotSync = await syncAllRotationSchedulesOnDb(db, rotationSyncTables);
+    if (rotSync.updatedSchoolIds.length > 0) {
+      broadcast("schedules_updated", { schoolIds: rotSync.updatedSchoolIds });
+    }
     return res.json({ success: true });
   } catch (err: any) { return res.status(500).json({ error: err.message }); }
 });
@@ -1258,6 +1312,10 @@ router.delete("/blocked-dates", async (req, res) => {
     const { id } = req.query as any;
     if (!id) return res.status(400).json({ error: "ID required" });
     await db.delete(blockedDates).where(eq(blockedDates.id, id));
+    const rotSync = await syncAllRotationSchedulesOnDb(db, rotationSyncTables);
+    if (rotSync.updatedSchoolIds.length > 0) {
+      broadcast("schedules_updated", { schoolIds: rotSync.updatedSchoolIds });
+    }
     return res.json({ success: true });
   } catch (err: any) { return res.status(500).json({ error: err.message }); }
 });

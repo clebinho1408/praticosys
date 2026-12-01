@@ -1,8 +1,20 @@
 // functions/api/examiners.ts  →  GET|POST|PUT|DELETE /api/examiners
 import { getDb, json, error, parseBody, getQuery } from '../_db.js';
-import { examiners, blockedDates, systemSettings, drivingSchools, cities } from '../../db/schema.js';
+import {
+  examiners,
+  blockedDates,
+  systemSettings,
+  drivingSchools,
+  cities,
+  examSchedules,
+  cfcScheduleSlots,
+  cfcRequests,
+  cnhbrasilRequests,
+  examLocations,
+} from '../../db/schema.js';
 import { eq, sql } from 'drizzle-orm';
 import { applyExaminerSelfRotationUpdate, sanitizeAdminExaminerRotationAvailability } from '../_examiner-self-rotation.js';
+import { syncAllRotationSchedulesOnDb } from '../_school-sync-propagation.js';
 
 import { isD1 } from '../_d1.js';
 
@@ -40,6 +52,19 @@ export const onRequest: PagesFunction<{ DATABASE_URL: string }> = async ({ reque
       return json(normalised);
     }
 
+    const rotationSyncTables = {
+      drivingSchools,
+      examiners,
+      cities,
+      blockedDates,
+      systemSettings,
+      examSchedules,
+      cfcScheduleSlots,
+      cfcRequests,
+      cnhbrasilRequests,
+      examLocations,
+    };
+
     if (method === 'POST') {
       if ((data as any)?.authorizedRoute !== 'examiners') return error('Acesso negado.', 403);
       await ensureSchema(db);
@@ -48,6 +73,7 @@ export const onRequest: PagesFunction<{ DATABASE_URL: string }> = async ({ reque
         body.rotationAvailability = sanitizeAdminExaminerRotationAvailability(body.rotationAvailability);
       }
       const newItem = await db.insert(examiners).values({ id: crypto.randomUUID(), ...body }).returning();
+      await syncAllRotationSchedulesOnDb(db, rotationSyncTables);
       return json(newItem[0]);
     }
 
@@ -68,6 +94,7 @@ export const onRequest: PagesFunction<{ DATABASE_URL: string }> = async ({ reque
           body.rotationAvailability,
         );
         if (res.error) return error(res.error, res.status);
+        await syncAllRotationSchedulesOnDb(db, rotationSyncTables);
         return json(res.updated);
       }
       const { id, createdAt, updatedAt, ...updates } = body;
@@ -79,6 +106,7 @@ export const onRequest: PagesFunction<{ DATABASE_URL: string }> = async ({ reque
         );
       }
       const updated = await db.update(examiners).set(updates).where(eq(examiners.id, id)).returning();
+      await syncAllRotationSchedulesOnDb(db, rotationSyncTables);
       return json(updated[0]);
     }
 
@@ -87,6 +115,7 @@ export const onRequest: PagesFunction<{ DATABASE_URL: string }> = async ({ reque
       const id = query.id;
       if (!id) return error('ID obrigatório', 400);
       await db.delete(examiners).where(eq(examiners.id, id));
+      await syncAllRotationSchedulesOnDb(db, rotationSyncTables);
       return json({ success: true });
     }
 

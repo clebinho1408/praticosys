@@ -1,5 +1,5 @@
 
-import React, { useEffect, useState, useMemo } from 'react';
+import React, { useEffect, useState, useMemo, useRef } from 'react';
 import { api, PRATICOSYS_SCHEDULES_CHANGED_EVENT, PRATICOSYS_SYNC_CHANNEL } from '../services/api';
 import { User, UserRole, OperatorModule, DrivingSchool, SchoolYard, SchoolYardType, Examiner, ExaminerBlockedPeriod, ExaminerRotationAvailability, ExaminerRotationDateSlot, Instructor, Vehicle, SchoolSchedule, ScheduleSpecificDate, RotationConfig, RotationScheduleEntry, City, ExamLocation, BlockedDate, SystemSettings } from '../types';
 import { isDateBlocked, canPauseScheduleOn } from '../lib/dateBlocking';
@@ -694,6 +694,7 @@ const SchoolsManager: React.FC<{ user: User }> = ({ user }) => {
   const [rotationWarnings, setRotationWarnings] = useState<string[]>([]);
   const [rotationDistribution, setRotationDistribution] = useState<{ examinerId: string; examinerName: string; count: number }[]>([]);
   const [draftRotationIds, setDraftRotationIds] = useState<Set<string>>(() => new Set());
+  const hasManualRotationEditsRef = useRef(false);
   // ── Pátios: editor inline (novo/edição) ────────────────────────────────
   const emptyYardDraft = { type: '' as SchoolYardType | '', address: '', reference: '' };
   const [yardDraft, setYardDraft] = useState<{ type: SchoolYardType | ''; address: string; reference: string }>(emptyYardDraft);
@@ -762,6 +763,8 @@ const SchoolsManager: React.FC<{ user: User }> = ({ user }) => {
   };
 
   const [formData, setFormData] = useState<Partial<DrivingSchool>>(initialFormData);
+  const formDataRef = useRef<Partial<DrivingSchool>>(initialFormData);
+  formDataRef.current = formData;
   
   // Confirm Modal State
   const [confirmState, setConfirmState] = useState<{
@@ -843,7 +846,15 @@ const SchoolsManager: React.FC<{ user: User }> = ({ user }) => {
     });
     schools = syncedSchools;
 
-    if (rotationUpdates.length > 0 && user?.role !== UserRole.CONSULTANT) {
+    setToday(todayStr);
+
+    const canPersistSchools =
+      user?.role === UserRole.ADMIN ||
+      (user?.role === UserRole.SUPERVISOR &&
+        user?.allowedModules?.includes('cadastro') &&
+        (!user?.allowedCadastroTabs || user.allowedCadastroTabs.includes('autoescolas')));
+
+    if (rotationUpdates.length > 0 && canPersistSchools) {
       await Promise.all(
         rotationUpdates.map(u => api.updateSchool(u.id, { mainSchedule: u.mainSchedule }).catch(err => {
           console.error("Erro ao atualizar rodízio automático:", err);
@@ -858,11 +869,35 @@ const SchoolsManager: React.FC<{ user: User }> = ({ user }) => {
     setSystemSettings(settingsData);
   };
   useEffect(() => { fetch(); }, []);
+
+  const fetchFreshRotationContext = async () => {
+    const todayStr = businessDate();
+    setToday(todayStr);
+    const [exList, otherSchoolsList, cityList, bdList, settings] = await Promise.all([
+      api.getExaminersAsync().catch(() => examiners),
+      api.getSchoolsAsync().catch(() => schools),
+      api.getCities().catch(() => cities),
+      api.getBlockedDates().catch(() => blockedDates),
+      api.getSettings().catch(() => systemSettings),
+    ]);
+    setExaminers(exList);
+    setSchools(otherSchoolsList);
+    setCities(cityList);
+    setBlockedDates(bdList);
+    setSystemSettings(settings);
+    return { exList, otherSchoolsList, cityList, bdList, settings, todayStr };
+  };
+
   useEffect(() => {
     if (!isModalOpen || modalTab !== 'RODIZIOS') return;
-    api.getExaminersAsync().then(fresh => {
-      if (Array.isArray(fresh)) setExaminers(fresh);
+    let cancelled = false;
+    fetchFreshRotationContext().then(ctx => {
+      if (cancelled || hasManualRotationEditsRef.current) return;
+      const current = formDataRef.current;
+      if (!current.examRotation || !current.mainSchedule?.rotationConfig) return;
+      syncRotationIntoForm(current, current.mainSchedule.rotationConfig, ctx);
     }).catch(() => {});
+    return () => { cancelled = true; };
   }, [isModalOpen, modalTab]);
 
   const computeDistributionSummary = (
@@ -889,7 +924,7 @@ const SchoolsManager: React.FC<{ user: User }> = ({ user }) => {
       .sort((a, b) => a.examinerName.localeCompare(b.examinerName));
   };
 
-  const applyRotationSyncToForm = (
+  const computeRotationSyncResult = (
     targetForm: Partial<DrivingSchool>,
     config: RotationConfig,
     options?: {
@@ -937,18 +972,34 @@ const SchoolsManager: React.FC<{ user: User }> = ({ user }) => {
     const nextProv = options?.activateMain && targetForm.provisionalSchedule
       ? { ...targetForm.provisionalSchedule, active: false }
       : targetForm.provisionalSchedule;
-    setRotationWarnings(synced.warnings);
-    setRotationDistribution(synced.distribution);
     return {
-      ...targetForm,
-      examRotation: true,
-      mainSchedule: nextMain,
-      provisionalSchedule: nextProv,
+      nextForm: {
+        ...targetForm,
+        examRotation: true,
+        mainSchedule: nextMain,
+        provisionalSchedule: nextProv,
+      } as Partial<DrivingSchool>,
+      warnings: synced.warnings,
+      distribution: synced.distribution,
     };
+  };
+
+  const syncRotationIntoForm = (
+    targetForm: Partial<DrivingSchool>,
+    config: RotationConfig,
+    options?: Parameters<typeof computeRotationSyncResult>[2],
+  ) => {
+    const result = computeRotationSyncResult(targetForm, config, options);
+    formDataRef.current = result.nextForm;
+    setFormData(result.nextForm);
+    setRotationWarnings(result.warnings);
+    setRotationDistribution(result.distribution);
+    return result.nextForm;
   };
 
   const openModal = async (school?: DrivingSchool) => {
     setEditing(school || null);
+    hasManualRotationEditsRef.current = false;
     setDraftProvisionalIds(new Set());
     setDraftRotationIds(new Set());
     setIsRotationConfigOpen(false);
@@ -956,16 +1007,18 @@ const SchoolsManager: React.FC<{ user: User }> = ({ user }) => {
     setRotationWarnings([]);
     setRotationDistribution([]);
 
-    let exList = examiners;
-    try {
-      exList = await api.getExaminersAsync();
-      setExaminers(exList);
-    } catch (err) {
-      console.error("Erro ao carregar examinadores:", err);
-    }
+    const ctx = await fetchFreshRotationContext().catch(() => ({
+      exList: examiners,
+      otherSchoolsList: schools,
+      cityList: cities,
+      bdList: blockedDates,
+      settings: systemSettings,
+      todayStr: businessDate(),
+    }));
 
     if (school) {
-      let loaded: Partial<DrivingSchool> = { ...initialFormData, ...school };
+      const freshSchool = ctx.otherSchoolsList.find(s => s.id === school.id) ?? school;
+      let loaded: Partial<DrivingSchool> = { ...initialFormData, ...freshSchool };
       loaded.mainSchedule ||= initialFormData.mainSchedule;
       loaded.provisionalSchedule ||= initialFormData.provisionalSchedule;
       // Normalize provisionalSchedule.specificDates — may be null in older records
@@ -983,10 +1036,15 @@ const SchoolsManager: React.FC<{ user: User }> = ({ user }) => {
       // Pátios: registros antigos (um endereço por tipo) viram itens da lista editável
       loaded.yards = effectiveYards(loaded).map(y => ({ ...y, id: y.id.startsWith('legacy-') ? crypto.randomUUID() : y.id }));
       if (loaded.examRotation && loaded.mainSchedule?.rotationConfig) {
-        loaded = applyRotationSyncToForm(loaded, loaded.mainSchedule.rotationConfig, { exList });
+        const synced = computeRotationSyncResult(loaded, loaded.mainSchedule.rotationConfig, ctx);
+        loaded = synced.nextForm;
+        setRotationWarnings(synced.warnings);
+        setRotationDistribution(synced.distribution);
       }
+      formDataRef.current = loaded;
       setFormData(loaded);
     } else {
+      formDataRef.current = initialFormData;
       setFormData(initialFormData);
     }
     resetYardDraft();
@@ -2195,7 +2253,7 @@ const SchoolsManager: React.FC<{ user: User }> = ({ user }) => {
                           onChange={e => {
                             const updated = { ...formData, city: e.target.value };
                             if (updated.examRotation && updated.mainSchedule?.rotationConfig) {
-                              setFormData(applyRotationSyncToForm(updated, updated.mainSchedule.rotationConfig, { forceRebalanceAuto: true }));
+                              syncRotationIntoForm(updated, updated.mainSchedule.rotationConfig, { forceRebalanceAuto: true });
                             } else {
                               setFormData(updated);
                             }
@@ -2415,6 +2473,7 @@ const SchoolsManager: React.FC<{ user: User }> = ({ user }) => {
                   };
 
                   const handleAddEntry = () => {
+                    hasManualRotationEditsRef.current = true;
                     const id = crypto.randomUUID();
                     setDraftRotationIds(ids => new Set([...ids, id]));
                     updateEntriesAndSuppressed([
@@ -2424,6 +2483,7 @@ const SchoolsManager: React.FC<{ user: User }> = ({ user }) => {
                   };
 
                   const handleUpdateEntry = (id: string, field: 'date' | 'time' | 'examiner', value: string) => {
+                    hasManualRotationEditsRef.current = true;
                     if (field === 'date') setDraftRotationIds(ids => new Set([...ids, id]));
                     const nextEntries = rotationEntries.map(entry => {
                       if (entry.id !== id) return entry;
@@ -2457,6 +2517,7 @@ const SchoolsManager: React.FC<{ user: User }> = ({ user }) => {
                   };
 
                   const handleDeleteEntry = (entryToRemove: RotationScheduleEntry) => {
+                    hasManualRotationEditsRef.current = true;
                     const remaining = rotationEntries.filter(e => e.id !== entryToRemove.id);
                     const currentSuppressed = formData.mainSchedule?.suppressedRotationDates ?? [];
                     const stillHasDate = isCalendarDate(entryToRemove.date) && remaining.some(e => e.date === entryToRemove.date);
@@ -2468,20 +2529,18 @@ const SchoolsManager: React.FC<{ user: User }> = ({ user }) => {
 
                   const handleRefreshSchedule = async () => {
                     if (!rotationConfig) return;
-                    const freshExaminers = await api.getExaminersAsync().catch(() => examiners);
-                    setExaminers(freshExaminers);
-                    setFormData(prev => applyRotationSyncToForm(prev, rotationConfig, {
+                    hasManualRotationEditsRef.current = false;
+                    const ctx = await fetchFreshRotationContext();
+                    syncRotationIntoForm(formDataRef.current, rotationConfig, {
+                      ...ctx,
                       forceRebalanceAuto: true,
                       activateMain: true,
-                      exList: freshExaminers,
-                    }));
+                    });
                   };
 
-                  const distributionToShow = rotationDistribution.length > 0
-                    ? rotationDistribution
-                    : rotationConfig
-                      ? computeDistributionSummary(visibleEntries, formData.city, rotationConfig)
-                      : [];
+                  const distributionToShow = rotationConfig
+                    ? computeDistributionSummary(visibleEntries, formData.city, rotationConfig)
+                    : rotationDistribution;
 
                   return (
                     <div className="space-y-4">
@@ -2925,13 +2984,13 @@ const SchoolsManager: React.FC<{ user: User }> = ({ user }) => {
                     startTime: start,
                     endTime: end,
                   };
-                  const freshExaminers = await api.getExaminersAsync().catch(() => examiners);
-                  setExaminers(freshExaminers);
-                  setFormData(prev => applyRotationSyncToForm(prev, normalizedConfig, {
+                  hasManualRotationEditsRef.current = false;
+                  const ctx = await fetchFreshRotationContext();
+                  syncRotationIntoForm(formDataRef.current, normalizedConfig, {
+                    ...ctx,
                     forceRebalanceAuto: true,
                     activateMain: true,
-                    exList: freshExaminers,
-                  }));
+                  });
                   setIsRotationConfigOpen(false);
                 }}
                 className="px-4 py-2 text-sm font-medium bg-blue-600 text-white rounded hover:bg-blue-700"
