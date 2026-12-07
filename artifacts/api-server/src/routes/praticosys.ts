@@ -1060,6 +1060,46 @@ const AUDIT_TRACKED_FIELDS = [
   'observation','cancellationReason','examModalityA','examModalityB',
 ];
 
+/** Rótulos legíveis dos campos auditados (usados nos logs de edição). */
+const AUDIT_FIELD_LABELS: Record<string, string> = {
+  studentName: 'Nome', socialName: 'Nome social', cpf: 'CPF', phone: 'Telefone', email: 'E-mail',
+  address: 'Endereço', city: 'Cidade', requestType: 'Tipo de solicitação', examType: 'Tipo de exame',
+  intendedCategory: 'Categoria', source: 'Origem', paidFee: 'Taxa paga',
+  completedPracticalCourse: 'Curso prático concluído', practicalHours: 'Horas práticas',
+  hasVehicle: 'Possui veículo', cnhRestriction: 'Restrição da CNH', instructor: 'Instrutor',
+  vehiclePlate: 'Placa do veículo', checklistVehicle: 'Checklist do veículo',
+  practicalCourseInserted: 'Curso prático inserido', taxaPaga: 'Taxa paga',
+  disabilityType: 'Tipo de deficiência', specialNeeds: 'Necessidades especiais',
+  observation: 'Observação', cancellationReason: 'Motivo do cancelamento',
+  examModalityA: 'Modalidade A', examModalityB: 'Modalidade B',
+};
+
+/**
+ * Descreve a banca (código, data, hora e examinadores) para o log de auditoria,
+ * para que o registro mostre em qual banca o candidato foi colocado/removido.
+ */
+async function describeBancaForAudit(scheduleId?: string | null): Promise<Record<string, any>> {
+  if (!scheduleId) return {};
+  try {
+    const [row] = await db.select().from(examSchedules).where(eq(examSchedules.id, scheduleId)).limit(1);
+    if (!row) return { bancaId: scheduleId };
+    const ids = (((row as any).examinerIds as string[] | null) ?? []).filter(Boolean);
+    const names = ids.length
+      ? (await db.select({ id: examiners.id, name: examiners.name }).from(examiners)
+          .where(inArray(examiners.id, ids))).map(e => e.name).filter(Boolean)
+      : [];
+    return {
+      bancaId: row.id,
+      bancaCode: (row as any).code ?? null,
+      bancaDate: (row as any).date ?? null,
+      bancaTime: (row as any).time ?? null,
+      bancaExaminers: names,
+    };
+  } catch {
+    return { bancaId: scheduleId };
+  }
+}
+
 router.put("/requests", async (req, res) => {
   try {
     const modalityError = modalityValidationError(req.body);
@@ -1196,27 +1236,39 @@ router.put("/requests", async (req, res) => {
     if (record?.modulo === 'CNH_BRASIL') {
       try {
         let action: string | null = null;
+        const changedFields: string[] = [];
         if (body.scheduleId && body.status === 'SCHEDULED') {
           action = 'Foi adicionado na Banca';
         } else if (body.scheduleId === null && body.status === 'WAITING_SCHEDULING') {
           action = 'Foi excluído da Banca';
         } else {
-          const changed = AUDIT_TRACKED_FIELDS.some(f => {
+          for (const f of AUDIT_TRACKED_FIELDS) {
+            if (rawUpdates[f] === undefined) continue;
             const oldVal = (found?.row as any)?.[f];
-            const newVal = rawUpdates[f];
-            if (newVal === undefined) return false;
-            return String(oldVal ?? '') !== String(newVal ?? '');
-          });
-          if (changed) action = 'Foi modificado';
+            if (String(oldVal ?? '') !== String(rawUpdates[f] ?? '')) {
+              changedFields.push(AUDIT_FIELD_LABELS[f] ?? f);
+            }
+          }
+          if (changedFields.length > 0) action = 'Foi modificado';
         }
         if (action) {
+          // Ao remover da banca o vínculo já foi limpo: usamos a banca anterior.
+          const bancaId = action === 'Foi excluído da Banca'
+            ? (found?.row as any)?.scheduleId
+            : (body.scheduleId ?? record.scheduleId);
+          const bancaDetails = await describeBancaForAudit(bancaId);
           await db.insert(auditLogs).values({
             id: crypto.randomUUID(),
             userId: (req as any).sessionUser.id,
             userName: (req as any).sessionUser.name,
             userRole: (req as any).sessionUser.role,
             action, entity: 'CNH_BRASIL_CANDIDATO', entityId: record.id,
-            details: { cpf: maskCpf(record.cpf) || null, name: record.studentName ?? null },
+            details: {
+              cpf: maskCpf(record.cpf) || null,
+              name: record.studentName ?? null,
+              ...bancaDetails,
+              ...(changedFields.length > 0 ? { changedFields } : {}),
+            },
           });
         }
       } catch {}
