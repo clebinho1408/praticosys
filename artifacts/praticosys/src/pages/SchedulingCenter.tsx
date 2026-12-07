@@ -3,6 +3,7 @@
 import React, { useEffect, useState } from 'react';
 import { api } from '../services/api';
 import { specialExamLabel, receiptInstructor } from '../../../../functions/_cnh-exam-modality';
+import { bancaCloseInstant } from '../../../../functions/_banca-status';
 import { ExamRequest, ExamSchedule, ExamLocation, ExamType, Examiner, ExamStatus, SystemSettings, User, UserRole, BlockedDate, RequestSource, City, DrivingSchool } from '../types';
 import { isDateBlocked, isDateInPast } from '../lib/dateBlocking';
 import { cnhBancaSuggestions, type CnhBancaCommitment } from '../lib/cnhBancaRotation';
@@ -139,8 +140,8 @@ const ClosingCountdown: React.FC<{ date: string; time: string }> = ({ date, time
             if (!date || !time) return;
             
             const examDate = new Date(`${date.split('T')[0]}T${time}`);
-            // Regra de fechamento: 12h antes da prova
-            const closingDate = new Date(examDate.getTime() - (12 * 60 * 60 * 1000));
+            // Regra de fechamento: 17:30 do dia útil anterior (segunda → sexta 17:30)
+            const closingDate = bancaCloseInstant(date, time) ?? new Date(examDate.getTime() - (12 * 60 * 60 * 1000));
             const now = new Date();
             
             const diff = closingDate.getTime() - now.getTime();

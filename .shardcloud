@@ -1,0 +1,8 @@
+DISPLAY_NAME=praticosys
+MAIN=index.js
+MEMORY=1024
+VERSION=26.12.1
+LANGUAGE=node
+CUSTOM_COMMAND=npm start
+SUBDOMAIN=praticosys
+APPID=7f5dfb43-9f56-4b02-81cf-2f009cfbdaf6

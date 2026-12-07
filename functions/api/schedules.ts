@@ -15,18 +15,13 @@ import {
 import { eq, and, desc, isNotNull, sql } from 'drizzle-orm';
 import { cnhBancaConflict } from '../_cnh-time-conflicts.js';
 import { syncCnhRotationBancasOnDb } from '../_cnh-auto-bancas.js';
+import { calculateBancaStatus } from '../_banca-status.js';
 import { isD1 } from '../_d1.js';
 
-const calculateStatus = (dateStr: string, timeStr: string, currentStatus: string) => {
-  if (currentStatus === 'CANCELLED') return 'CANCELLED';
-  const cleanDate = dateStr.split('T')[0];
-  const now = new Date();
-  const examDate = new Date(`${cleanDate}T${timeStr}`);
-  const msPerHr = 60 * 60 * 1000;
-  if (now > new Date(examDate.getTime() + 4 * msPerHr)) return 'CONCLUDED';
-  if (now > new Date(examDate.getTime() - 12 * msPerHr)) return 'CLOSED';
-  return 'OPEN';
-};
+// Regra de fechamento: 17:30 (São Paulo) do dia útil anterior; segunda-feira
+// fecha na sexta anterior às 17:30.
+const calculateStatus = (dateStr: string, timeStr: string, currentStatus: string) =>
+  calculateBancaStatus(dateStr, timeStr, currentStatus);
 
 /** Atualiza um campo de data/horário em todas as tabelas de módulo */
 async function updateAllModuleTables(

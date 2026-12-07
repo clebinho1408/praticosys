@@ -23,6 +23,11 @@ import {
 } from "../../../../functions/_school-sync-propagation.js";
 // @ts-ignore Shared instructor vehicle synchronization planner.
 import { planInstructorVehicleSync } from "../../../../functions/_instructor-vehicles.js";
+// @ts-ignore Shared banca-close email helper (pdfkit via import dinâmico).
+import { sendBancaClosedEmail } from "../../../../functions/_banca-email.js";
+// @ts-ignore Shared banca status rule (fechamento 17:30 do dia útil anterior).
+import { calculateBancaStatus } from "../../../../functions/_banca-status.js";
+import { maybeEmailBancaListOnClose } from "../banca-status-job.js";
 import { db } from "@workspace/db";
 import {
   users, drivingSchools, examiners, instructors, vehicles,
@@ -31,7 +36,7 @@ import {
   cnhbrasilRequests, cfcRequests, pcdRequests,
   cfcScheduleSlots, pcdScheduleSlots,
 } from "@workspace/db";
-import { eq, and, like, or, isNotNull, desc, sql } from "drizzle-orm";
+import { eq, and, like, or, ne, inArray, isNotNull, desc, sql } from "drizzle-orm";
 import crypto from "crypto";
 import { createHash } from "crypto";
 import type { Request, Response } from "express";
@@ -475,10 +480,20 @@ const rotationSyncTables = {
 };
 
 // ─── SCHOOLS ──────────────────────────────────────────────────────────────────
+// A sincronização de rodízio grava no banco e é serializada por mutex. Executá-la
+// em cada leitura tornava GET /schools a rota mais lenta da tela de agendamentos.
+// Agora ela roda no máximo uma vez a cada 10s; entre isso, a leitura é direta.
+let lastRotationSyncAt = 0;
+const ROTATION_SYNC_MIN_INTERVAL_MS = 10_000;
+
 router.get("/schools", async (_req, res) => {
   try {
-    const { schools } = await syncAllRotationSchedulesOnDb(db, rotationSyncTables);
-    return res.json(schools);
+    if (Date.now() - lastRotationSyncAt >= ROTATION_SYNC_MIN_INTERVAL_MS) {
+      lastRotationSyncAt = Date.now();
+      const { schools } = await syncAllRotationSchedulesOnDb(db, rotationSyncTables);
+      return res.json(schools);
+    }
+    return res.json(await db.select().from(drivingSchools));
   }
   catch (err: any) { return res.status(500).json({ error: err.message }); }
 });
@@ -560,9 +575,14 @@ router.delete("/schools", async (req, res) => {
 });
 
 // ─── EXAMINERS ────────────────────────────────────────────────────────────────
+// DDL executado uma única vez por processo (antes rodava em toda requisição).
+let examinersSchemaEnsured = false;
 router.get("/examiners", async (_req, res) => {
   try {
-    try { await db.execute(sql`ALTER TABLE examinadores ADD COLUMN IF NOT EXISTS max_vagas_mudanca_padrao integer`); } catch {}
+    if (!examinersSchemaEnsured) {
+      examinersSchemaEnsured = true;
+      try { await db.execute(sql`ALTER TABLE examinadores ADD COLUMN IF NOT EXISTS max_vagas_mudanca_padrao integer`); } catch {}
+    }
     return res.json(await db.select().from(examiners));
   }
   catch (err: any) { return res.status(500).json({ error: err.message }); }
@@ -730,16 +750,10 @@ router.delete("/instructors", async (req, res) => {
 });
 
 // ─── SCHEDULES ────────────────────────────────────────────────────────────────
-const calcStatus = (dateStr: string, timeStr: string, cur: string) => {
-  if (cur === "CANCELLED") return "CANCELLED";
-  const cleanDate = dateStr.split("T")[0];
-  const now = new Date();
-  const examDate = new Date(`${cleanDate}T${timeStr}`);
-  const ms = 60 * 60 * 1000;
-  if (now > new Date(examDate.getTime() + 4 * ms)) return "CONCLUDED";
-  if (now > new Date(examDate.getTime() - 12 * ms)) return "CLOSED";
-  return "OPEN";
-};
+// Regra de fechamento compartilhada: 17:30 (São Paulo) do dia útil anterior;
+// prova na segunda-feira fecha na sexta anterior às 17:30.
+const calcStatus = (dateStr: string, timeStr: string, cur: string) =>
+  calculateBancaStatus(dateStr, timeStr, cur);
 
 router.get("/schedules", async (_req, res) => {
   try {
@@ -756,6 +770,9 @@ router.get("/schedules", async (_req, res) => {
         }
         await db.update(examSchedules).set({ status: calc }).where(eq(examSchedules.id, s.id));
         s.status = calc;
+        if (calc === "CLOSED") {
+          await maybeEmailBancaListOnClose(s);
+        }
       }
     }
     const synced = await syncCnhRotationBancasOnDb(
@@ -834,6 +851,9 @@ router.put("/schedules", async (req, res) => {
       if (nextStatus !== updatedRow.status) {
         await db.update(examSchedules).set({ status: nextStatus }).where(eq(examSchedules.id, id));
         updatedRow.status = nextStatus;
+        if (nextStatus === "CLOSED") {
+          await maybeEmailBancaListOnClose(updatedRow);
+        }
       }
     }
     await syncCnhRotationBancasOnDb(db, {
@@ -934,7 +954,7 @@ async function findSlotById(id: string): Promise<{ row: any; module: 'CFC' | 'PC
 
 router.get("/requests", async (req, res) => {
   try {
-    const { cpf } = req.query as any;
+    const { cpf, modulo } = req.query as any;
     const role = (req as any).sessionUser?.role;
     const needsMask = role === "CONSULTANT" || role === "EXAMINER";
     const formatRow = (r: any) => needsMask && r?.cpf ? { ...r, cpf: maskCpf(r.cpf) } : r;
@@ -956,6 +976,28 @@ router.get("/requests", async (req, res) => {
       ]);
       const decrypted = await Promise.all([...cnhRows, ...pcdRows].map(r => decryptRequestPiiSafe(r, process.env)));
       return res.json(decrypted.filter(r => String(r?.cpf ?? "").replace(/\D/g, "").includes(clean)).map(formatRow));
+    }
+    // Filtro por módulo: evita ler (e decriptar PII de) tabelas de outros módulos.
+    // Aceita "CFC", "PCD", "CNH_BRASIL" ou lista separada por vírgula.
+    const moduloFilter = typeof modulo === "string"
+      ? modulo.split(",").map((m: string) => m.trim().toUpperCase()).filter(Boolean)
+      : [];
+    const wantsAll = moduloFilter.length === 0 || moduloFilter.includes("ALL");
+    if (!wantsAll) {
+      const wantsCnh = moduloFilter.includes("CNH_BRASIL");
+      const wantsCfc = moduloFilter.includes("CFC");
+      const wantsPcd = moduloFilter.includes("PCD");
+      const [cnhRows, cfcRows, pcdRows] = await Promise.all([
+        wantsCnh ? db.select().from(cnhbrasilRequests) : Promise.resolve([] as any[]),
+        wantsCfc ? db.select().from(cfcRequests) : Promise.resolve([] as any[]),
+        wantsPcd ? db.select().from(pcdRequests) : Promise.resolve([] as any[]),
+      ]);
+      // Só decripta as tabelas realmente pedidas (a de CFC não guarda PII).
+      const [decCnh, decPcd] = await Promise.all([
+        Promise.all((cnhRows as any[]).map(r => decryptRequestPiiSafe(r, process.env))),
+        Promise.all((pcdRows as any[]).map(r => decryptRequestPiiSafe(r, process.env))),
+      ]);
+      return res.json([...decCnh.map(formatRow), ...(cfcRows as any[]), ...decPcd.map(formatRow)]);
     }
     const [cnhRows, cfcRows, pcdRows] = await Promise.all([
       db.select().from(cnhbrasilRequests),

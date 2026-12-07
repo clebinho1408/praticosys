@@ -58,6 +58,7 @@ export const examiners = pgTable('examinadores', {
   id: text('id').primaryKey(),
   name: text('nome').notNull(),
   registrationNumber: text('matricula').notNull(),
+  email: text('email'),
   canExamCommon: boolean('pode_examinar_comum').default(true),
   canExamPCD: boolean('pode_examinar_pcd').default(false),
   categories: jsonb('categorias').$type<string[]>().default([]),
