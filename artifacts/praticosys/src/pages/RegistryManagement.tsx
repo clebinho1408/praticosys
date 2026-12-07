@@ -5,7 +5,7 @@ import { User, UserRole, OperatorModule, DrivingSchool, SchoolYard, SchoolYardTy
 import { isDateBlocked, canPauseScheduleOn } from '../lib/dateBlocking';
 import DatePicker from '../components/DatePicker';
 import { businessDate, visibleProvisionalDates, matchesSchoolScale, SchoolScaleFilter, isCalendarDate, scaleWeekday, normalizeScaleTime, isValidScaleTime } from '../../../../functions/_school-schedule';
-import { syncRollingRotationSchedule, syncAllSchoolsRotationSchedules, findCrossSchoolWeeklyRepeats, addCalendarDays, resolveRotationHorizonDays, filterUpcomingRotationNext7Days, findEligibleExaminersForSchool, isExaminerEligibleForSchool, isExaminerBlockedOnDateTime, isSystemDateBlockedForRotation, isTimeWithinWindow, formatRotationDateBR, resolveExaminerAvailableTimeForSelectedDate, resolveCityIdByName, buildExaminerUpcomingSchedules, formatExaminerUpcomingSchedulesWhatsApp, filterUpcomingExaminerRotationDates, updateExaminerAvailableDateSlot, removeExaminerAvailableDateSlot, findSchoolsSchedulingExaminerRotationSlot, getExaminerAvailableSlotStatus, ExaminerScheduleSlotLike, ExaminerExamRequestLike, ExaminerCnhScheduleLike } from '../../../../functions/_school-rotation';
+import { syncRollingRotationSchedule, syncAllSchoolsRotationSchedules, findCrossSchoolWeeklyRepeats, filterUpcomingRotationNext7Days, findEligibleExaminersForSchool, isExaminerEligibleForSchool, isExaminerBlockedOnDateTime, isSystemDateBlockedForRotation, isTimeWithinWindow, formatRotationDateBR, resolveExaminerAvailableTimeForSelectedDate, resolveCityIdByName, buildExaminerUpcomingSchedules, formatExaminerUpcomingSchedulesWhatsApp, filterUpcomingExaminerRotationDates, updateExaminerAvailableDateSlot, removeExaminerAvailableDateSlot, findSchoolsSchedulingExaminerRotationSlot, getExaminerAvailableSlotStatus, ExaminerScheduleSlotLike, ExaminerExamRequestLike, ExaminerCnhScheduleLike } from '../../../../functions/_school-rotation';
 import { YARD_TYPES, YARD_TYPE_LABEL, effectiveYards } from '../../../../functions/_school-yards';
 import { Plus, Edit2, Trash2, Search, Building2, Users, GraduationCap, Save, Lock, Car, User as UserIcon, Bike, CheckCircle2, XCircle, MapPin, X, Pencil, Copy, Check, RefreshCw, AlertTriangle, Calendar } from 'lucide-react';
 import { AlertModal, ConfirmModal } from '../components/CustomModals';
@@ -1331,7 +1331,7 @@ const SchoolsManager: React.FC<{ user: User }> = ({ user }) => {
               <p className="mt-0.5">
                 Dias: <strong>{schedule.rotationConfig.days.join(', ')}</strong> · Faixa de horários:{' '}
                 <strong>{schedule.rotationConfig.startTime} - {schedule.rotationConfig.endTime}</strong> ·{' '}
-                {(schedule.rotationEntries ?? []).filter(e => e.date >= today).length} datas no cronograma (até {formatRotationDateBR(addCalendarDays(today, resolveRotationHorizonDays(today)))}, exceto o recesso de 19/12/2026 a 03/01/2027).
+                {(schedule.rotationEntries ?? []).filter(e => e.date >= today).length} datas nos próximos 30 dias.
               </p>
             </div>
           </div>
@@ -2557,7 +2557,7 @@ const SchoolsManager: React.FC<{ user: User }> = ({ user }) => {
                               <span className="text-sm font-semibold text-gray-900">Rodízio de Provas</span>
                             </label>
                             <p className="text-xs text-gray-500 mt-1 ml-7">
-                              Ao selecionar, configura os dias e faixa de horários, ativa esta escala como Escala Principal (desativando as demais) e gera o cronograma automático até 29/01/2027 (depois volta a 30 dias), sem escalas no recesso de 19/12/2026 a 03/01/2027.
+                              Ao selecionar, configura os dias e faixa de horários, ativa esta escala como Escala Principal (desativando as demais) e gera o cronograma automático para os próximos 30 dias.
                             </p>
                           </div>
 
@@ -2612,10 +2612,10 @@ const SchoolsManager: React.FC<{ user: User }> = ({ user }) => {
                             <div>
                               <h4 className="text-sm font-bold text-gray-800 flex items-center gap-2">
                                 <Calendar className="h-4 w-4 text-blue-600" />
-                                Cronograma ({visibleEntries.length})
+                                Cronograma dos Próximos 30 Dias ({visibleEntries.length})
                               </h4>
                               <p className="text-xs text-gray-500">
-                                Atualização contínua: datas passadas são removidas e novas datas futuras são incluídas até {formatRotationDateBR(addCalendarDays(today, resolveRotationHorizonDays(today)))} (sem escalas no recesso de 19/12/2026 a 03/01/2027). Você pode editar ou excluir qualquer linha.
+                                Atualização contínua: datas passadas são removidas e novas datas futuras são incluídas até completar 30 dias à frente. Você pode editar ou excluir qualquer linha.
                               </p>
                             </div>
                             <button
@@ -2748,6 +2748,11 @@ const SchoolsManager: React.FC<{ user: User }> = ({ user }) => {
                                       >
                                         <option value="">Selecione...</option>
                                         {examiners
+                                          .filter(ex => isExaminerEligibleForSchool(
+                                            ex,
+                                            { id: formData.id ?? editing?.id ?? null, city: formData.city ?? null },
+                                            cities,
+                                          ))
                                           .map(ex => {
                                             const candidateTime = resolveExaminerAvailableTimeForSelectedDate({
                                               examiner: ex,
@@ -3015,8 +3020,8 @@ const ExaminersManager: React.FC<{ user: User }> = ({ user }) => {
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [editing, setEditing] = useState<Examiner | null>(null);
   const [modalTab, setModalTab] = useState<'DADOS' | 'RODIZIO' | 'BLOQUEIOS' | 'ESCALAS'>('DADOS');
-  type ExaminerForm = { name: string; registrationNumber: string; email: string; categories: string[]; defaultMaxSlotsA: string; defaultMaxSlotsB: string; defaultMaxSlotsMudanca: string; examRotation: boolean; rotationAvailability: ExaminerRotationAvailability | null };
-  const [formData, setFormData] = useState<ExaminerForm>({ name: '', registrationNumber: '', email: '', categories: [], defaultMaxSlotsA: '', defaultMaxSlotsB: '', defaultMaxSlotsMudanca: '', examRotation: false, rotationAvailability: null });
+  type ExaminerForm = { name: string; registrationNumber: string; categories: string[]; defaultMaxSlotsA: string; defaultMaxSlotsB: string; defaultMaxSlotsMudanca: string; examRotation: boolean; rotationAvailability: ExaminerRotationAvailability | null };
+  const [formData, setFormData] = useState<ExaminerForm>({ name: '', registrationNumber: '', categories: [], defaultMaxSlotsA: '', defaultMaxSlotsB: '', defaultMaxSlotsMudanca: '', examRotation: false, rotationAvailability: null });
   const availableDatesDirtyRef = React.useRef(false);
   const editingAvailableSlotIdRef = React.useRef<string | null>(null);
   const [editingAvailableSlotId, setEditingAvailableSlotId] = useState<string | null>(null);
@@ -3167,12 +3172,9 @@ const ExaminersManager: React.FC<{ user: User }> = ({ user }) => {
     if (!isModalOpen) return;
     void refreshExaminerAndSchedules(true);
     if (modalTab !== 'ESCALAS' && modalTab !== 'RODIZIO') return;
-    // 20s (era 4s) e pausado com a aba em segundo plano: menos requisições
-    // pesadas em paralelo enquanto o modal está aberto.
-    const REFRESH_MS = 20000;
-    let interval = window.setInterval(() => {
-      if (document.visibilityState === 'visible') void refreshExaminerAndSchedules(true);
-    }, REFRESH_MS);
+    const interval = window.setInterval(() => {
+      void refreshExaminerAndSchedules(true);
+    }, 4000);
     return () => window.clearInterval(interval);
   }, [isModalOpen, modalTab]);
 
@@ -3215,7 +3217,7 @@ const ExaminersManager: React.FC<{ user: User }> = ({ user }) => {
             availableDates: filterUpcomingExaminerRotationDates(ex.rotationAvailability.availableDates, businessDate()),
           }
         : null,
-    } : { name: '', registrationNumber: '', email: '', categories: [], defaultMaxSlotsA: '', defaultMaxSlotsB: '', defaultMaxSlotsMudanca: '', examRotation: false, rotationAvailability: { schoolIds: [], availableDates: [] } });
+    } : { name: '', registrationNumber: '', categories: [], defaultMaxSlotsA: '', defaultMaxSlotsB: '', defaultMaxSlotsMudanca: '', examRotation: false, rotationAvailability: { schoolIds: [], availableDates: [] } });
     setBlockedPeriods(ex?.blockedPeriods ? [...ex.blockedPeriods] : []);
     setNewPeriod({ startDate: '', endDate: '', description: '', period: 'ALL_DAY' });
     setEditingPeriodId(null);
@@ -3318,42 +3320,6 @@ const ExaminersManager: React.FC<{ user: User }> = ({ user }) => {
     }
   };
 
-  /**
-   * Persiste na hora as datas/horários do rodízio (edição/exclusão feitas pelo admin).
-   * Sem isso a ação ficava só no estado local e dependia do "Salvar" do rodapé.
-   */
-  const persistRotationAvailability = async (availableDates: ExaminerRotationDateSlot[]) => {
-    if (!editing) return;
-    const currentToday = businessDate();
-    const cleaned = filterUpcomingExaminerRotationDates(availableDates, currentToday);
-    try {
-      const updated = await api.updateExaminer(editing.id, {
-        rotationAvailability: {
-          schoolIds: [...(formData.rotationAvailability?.schoolIds ?? [])],
-          cityIds: [...(formData.rotationAvailability?.cityIds ?? [])],
-          availableDates: cleaned,
-        },
-      });
-      const savedDates = filterUpcomingExaminerRotationDates(
-        updated?.rotationAvailability?.availableDates ?? cleaned,
-        currentToday,
-      );
-      setFormData(prev => ({
-        ...prev,
-        rotationAvailability: {
-          ...(prev.rotationAvailability ?? {}),
-          schoolIds: [...(prev.rotationAvailability?.schoolIds ?? [])],
-          availableDates: savedDates,
-        },
-      }));
-      setEditing(prev => (prev ? { ...prev, ...updated } : prev));
-      availableDatesDirtyRef.current = false;
-      setAvailableSlotEditError(null);
-    } catch (err: any) {
-      setAvailableSlotEditError(err?.message || 'Não foi possível salvar as datas e horários do rodízio.');
-    }
-  };
-
   const handleStartEditAvailableSlot = (slot: ExaminerRotationDateSlot) => {
     editingAvailableSlotIdRef.current = slot.id;
     setEditingAvailableSlotId(slot.id);
@@ -3393,7 +3359,6 @@ const ExaminersManager: React.FC<{ user: User }> = ({ user }) => {
         availableDates: res.availableDates,
       },
     }));
-    void persistRotationAvailability(res.availableDates);
     editingAvailableSlotIdRef.current = null;
     setEditingAvailableSlotId(null);
     setEditAvailableSlotDraft({ date: '', time: '' });
@@ -3417,7 +3382,6 @@ const ExaminersManager: React.FC<{ user: User }> = ({ user }) => {
         availableDates: nextDates,
       },
     }));
-    void persistRotationAvailability(nextDates);
     if (editingAvailableSlotId === slotId) {
       editingAvailableSlotIdRef.current = null;
       setEditingAvailableSlotId(null);
@@ -3459,11 +3423,10 @@ const ExaminersManager: React.FC<{ user: User }> = ({ user }) => {
       rotationAvailability: formData.rotationAvailability
         ? {
             schoolIds: [...(formData.rotationAvailability.schoolIds ?? [])],
-            cityIds: [...(formData.rotationAvailability.cityIds ?? [])],
             availableDates: cleanedAvailableDates,
           }
         : formData.examRotation
-          ? { schoolIds: [], cityIds: [], availableDates: cleanedAvailableDates }
+          ? { schoolIds: [], availableDates: cleanedAvailableDates }
           : null,
       defaultMaxSlotsA: formData.defaultMaxSlotsA !== '' ? Number(formData.defaultMaxSlotsA) : null,
       defaultMaxSlotsB: formData.defaultMaxSlotsB !== '' ? Number(formData.defaultMaxSlotsB) : null,
@@ -3821,32 +3784,20 @@ const ExaminersManager: React.FC<{ user: User }> = ({ user }) => {
                 {/* ── TAB: DADOS GERAIS ── */}
                 {modalTab === 'DADOS' && (
                   <div className="space-y-4">
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                      <div>
-                        <label className="block text-sm font-medium">Nome <span className="text-red-500">*</span></label>
-                        <input
-                          required
-                          className="w-full border rounded p-2 bg-white text-gray-900"
-                          value={formData.name}
-                          onChange={handleNameChange}
-                          placeholder="APENAS LETRAS MAIÚSCULAS"
-                        />
-                        <p className="text-xs text-gray-500">Apenas letras, sem acentos, maiúsculo.</p>
-                      </div>
-                      <div>
-                        <label className="block text-sm font-medium">Matrícula <span className="text-red-500">*</span></label>
-                        <input required className="w-full border rounded p-2 bg-white text-gray-900" value={formData.registrationNumber} onChange={e => setFormData({...formData, registrationNumber: e.target.value})} />
-                      </div>
+                    <div>
+                      <label className="block text-sm font-medium">Nome <span className="text-red-500">*</span></label>
+                      <input
+                        required
+                        className="w-full border rounded p-2 bg-white text-gray-900"
+                        value={formData.name}
+                        onChange={handleNameChange}
+                        placeholder="APENAS LETRAS MAIÚSCULAS"
+                      />
+                      <p className="text-xs text-gray-500">Apenas letras, sem acentos, maiúsculo.</p>
                     </div>
                     <div>
-                      <label className="block text-sm font-medium">E-mail</label>
-                      <input
-                        type="email"
-                        className="w-full border rounded p-2 bg-white text-gray-900"
-                        placeholder="examinador@exemplo.com"
-                        value={formData.email}
-                        onChange={e => setFormData({...formData, email: e.target.value})}
-                      />
+                      <label className="block text-sm font-medium">Matrícula <span className="text-red-500">*</span></label>
+                      <input required className="w-full border rounded p-2 bg-white text-gray-900" value={formData.registrationNumber} onChange={e => setFormData({...formData, registrationNumber: e.target.value})} />
                     </div>
                     <div className="space-y-2">
                       <label className="block text-sm font-medium">Categoria</label>

@@ -7,6 +7,7 @@ import { examModality, modalityField } from "../../../../functions/_cnh-exam-mod
 import {
   canUseManualPlateInCnh,
   checkSelectedVehicleAccreditation,
+  detectSavedManualPlatesForRequest,
   extractCategoryValue,
   stripUiOnlyRequestFlags,
 } from "../lib/cnhVehicleRules";
@@ -180,7 +181,6 @@ const RequestManager: React.FC<RequestManagerProps> = ({
   const [isCnhSchedulingWarningOpen, setIsCnhSchedulingWarningOpen] = useState(false);
   const [isResultModalOpen, setIsResultModalOpen] = useState(false);
   const [copiedCpf, setCopiedCpf] = useState(false);
-  const [copiedWaitingResult, setCopiedWaitingResult] = useState(false);
   const [isResultConfirmOpen, setIsResultConfirmOpen] = useState(false);
   const [isChangeResultModalOpen, setIsChangeResultModalOpen] = useState(false);
   const [changeResultData, setChangeResultData] = useState<{
@@ -234,6 +234,10 @@ const RequestManager: React.FC<RequestManagerProps> = ({
     A: { year: "", verified: false },
     B: { year: "", verified: false },
   });
+  const [savedManualPlates, setSavedManualPlates] = useState<{
+    A: string | null;
+    B: string | null;
+  }>({ A: null, B: null });
   const [resultData, setResultData] = useState<{
     result: ExamResult;
     observation: string;
@@ -326,6 +330,14 @@ const RequestManager: React.FC<RequestManagerProps> = ({
 
   useEffect(() => {
     fetchRequests();
+    // Polling de 8s para Instrutores e Admin/Supervisor/Operador — atualizações em tempo real.
+    // Instrutores: veem alterações de status feitas pelo admin (agendamentos, confirmações).
+    // Admin/Sup/Op: veem novos Pedidos de Agendamento enviados por instrutores instantaneamente.
+    if (user.role === UserRole.INSTRUCTOR || isAdminOpSup) {
+      const interval = setInterval(() => fetchRequests(true), 60000);
+      return () => clearInterval(interval);
+    }
+    return undefined;
   }, [user, typeFilter]);
 
   // Process Notification Queue
@@ -340,22 +352,8 @@ const RequestManager: React.FC<RequestManagerProps> = ({
   useEffect(() => {
     // EventSource cannot attach the Bearer session. Poll the authorized API;
     // notification derivation below uses only these already-scoped records.
-    // Polling pausa quando a aba está em segundo plano e usa 60s (era 15s),
-    // reduzindo carga do servidor sem perder a atualização da fila.
-    const POLL_MS = 60000;
-    let interval = window.setInterval(() => fetchRequests(true), POLL_MS);
-    const onVisibility = () => {
-      window.clearInterval(interval);
-      if (document.visibilityState === 'visible') {
-        fetchRequests(true);
-        interval = window.setInterval(() => fetchRequests(true), POLL_MS);
-      }
-    };
-    document.addEventListener('visibilitychange', onVisibility);
-    return () => {
-      window.clearInterval(interval);
-      document.removeEventListener('visibilitychange', onVisibility);
-    };
+    const interval = window.setInterval(() => fetchRequests(true), 15000);
+    return () => window.clearInterval(interval);
   }, [user, typeFilter]);
 
   useEffect(() => {
@@ -506,11 +504,6 @@ const RequestManager: React.FC<RequestManagerProps> = ({
       for (const category of categoriesToValidate) {
         const flagKey =
           category === "A" ? "doCandidatoMoto" : "doCandidatoCarro";
-        const isManualPlate =
-          canUseManualPlate &&
-          !!(formData as Record<string, unknown>)[flagKey];
-        if (isManualPlate) continue;
-
         const instructorName = extractCategoryValue(
           formData.instructor,
           formData.intendedCategory,
@@ -521,6 +514,15 @@ const RequestManager: React.FC<RequestManagerProps> = ({
           formData.intendedCategory,
           category,
         );
+        const isPreservedManual =
+          !!editingRequest &&
+          !!savedManualPlates[category] &&
+          plate.trim().toUpperCase() === savedManualPlates[category];
+        const isManualPlate =
+          (canUseManualPlate &&
+            !!(formData as Record<string, unknown>)[flagKey]) ||
+          isPreservedManual;
+        if (isManualPlate) continue;
 
         if (!instructorName || !plate || plate === "A DEFINIR") continue;
 
@@ -1307,6 +1309,10 @@ const RequestManager: React.FC<RequestManagerProps> = ({
     // doCandidatoMoto → Cat A, doCandidatoCarro → Cat B
     const flagKey = categoryCode === "A" ? "doCandidatoMoto" : "doCandidatoCarro";
     const isDoCandidato = canUseManualPlate && !!(formData as any)[flagKey];
+    const isPreservedManual =
+      !!editingRequest &&
+      !!savedManualPlates[categoryCode] &&
+      currentPlate.trim().toUpperCase() === savedManualPlates[categoryCode];
     const shouldVerifyManualVehicleYear =
       requiresManualVehicleYearCheck && isDoCandidato && !isViewOnly;
     const accreditationCheck = isCnhBrasil
@@ -1315,7 +1321,7 @@ const RequestManager: React.FC<RequestManagerProps> = ({
           plate: currentPlate,
           category: categoryCode,
           instructors,
-          isManualPlate: isDoCandidato,
+          isManualPlate: isDoCandidato || isPreservedManual,
         })
       : { isAccredited: true, warningMessage: null };
     const manualVehicleYear = manualVehicleYears[categoryCode];
@@ -1327,6 +1333,10 @@ const RequestManager: React.FC<RequestManagerProps> = ({
     // Helper para marcar/desmarcar o checkbox
     const setDoCandidato = (checked: boolean) => {
       if (!canUseManualPlate) return;
+      setSavedManualPlates((current) => ({
+        ...current,
+        [categoryCode]: null,
+      }));
       setManualVehicleYears((current) => ({
         ...current,
         [categoryCode]: { year: "", verified: false },
@@ -1596,6 +1606,7 @@ const RequestManager: React.FC<RequestManagerProps> = ({
               </div>
             ) : isDoCandidato ? (
               <input
+                id={`vehiclePlate_${categoryCode}`}
                 type="text"
                 className="w-full border rounded-md p-2 focus:ring-2 focus:ring-blue-500 outline-none bg-white text-gray-900 uppercase"
                 placeholder="Digite a placa do veículo"
@@ -1675,7 +1686,7 @@ const RequestManager: React.FC<RequestManagerProps> = ({
                 📄 Veículo autorizado pelo Detran
               </p>
             )}
-            {isCnhBrasil && !isDoCandidato && accreditationCheck.warningMessage && (
+            {isCnhBrasil && !isDoCandidato && !isPreservedManual && accreditationCheck.warningMessage && (
               <p
                 role="alert"
                 className="text-xs font-semibold text-red-700 bg-red-50 border border-red-200 rounded px-2 py-1.5 mt-1.5"
@@ -1692,17 +1703,28 @@ const RequestManager: React.FC<RequestManagerProps> = ({
   const openCreateModal = (req?: ExamRequest) => {
     setEditingRequest(req || null);
     setActiveTab("personal");
-    setManualVehicleYears({
-      A: { year: "", verified: false },
-      B: { year: "", verified: false },
-    });
     if (req) {
+      const detectedManual = isCnhBrasil
+        ? detectSavedManualPlatesForRequest(req, instructors)
+        : { A: null, B: null };
+      setSavedManualPlates(detectedManual);
+      setManualVehicleYears({
+        A: { year: "", verified: Boolean(detectedManual.A) },
+        B: { year: "", verified: Boolean(detectedManual.B) },
+      });
       setFormData(typeFilter === ExamType.COMMON ? {
         ...req,
         examModalityA: examModality(req, "A"),
         examModalityB: examModality(req, "B"),
-      } : req);
+        ...(detectedManual.A && canUseManualPlate ? { doCandidatoMoto: true } : {}),
+        ...(detectedManual.B && canUseManualPlate ? { doCandidatoCarro: true } : {}),
+      } as any : req);
     } else {
+      setSavedManualPlates({ A: null, B: null });
+      setManualVehicleYears({
+        A: { year: "", verified: false },
+        B: { year: "", verified: false },
+      });
       const initialData: any = {
         studentName: "",
         cpf: "",
@@ -2064,39 +2086,6 @@ const RequestManager: React.FC<RequestManagerProps> = ({
     ),
   };
 
-  // Copia a lista do card "Aguardando Resultados" no formato "CPF | CANDIDATO | DATA | CATEGORIA"
-  // (botão visível apenas para o usuário Administrador)
-  const copyWaitingResultList = () => {
-    const waitingResult = (groupedRequests as any)[ExamStatus.WAITING_RESULT] ?? [];
-    if (waitingResult.length === 0) return;
-    const lines = waitingResult.map((req: ExamRequest) => {
-      const dateStr = req.scheduledDate?.split("T")[0] || req.createdAt?.split("T")[0] || "";
-      const formattedDate = dateStr ? new Date(`${dateStr}T00:00:00`).toLocaleDateString("pt-BR") : "-";
-      return `${req.cpf || "-"} | ${req.socialName || req.studentName || "-"} | ${formattedDate} | ${req.intendedCategory || "-"}`;
-    });
-    const text = lines.join("\n");
-    const markCopied = () => {
-      setCopiedWaitingResult(true);
-      setTimeout(() => setCopiedWaitingResult(false), 2500);
-    };
-    const copyWithFallback = () => {
-      const ta = document.createElement("textarea");
-      ta.value = text;
-      ta.style.position = "fixed";
-      ta.style.opacity = "0";
-      document.body.appendChild(ta);
-      ta.select();
-      document.execCommand("copy");
-      document.body.removeChild(ta);
-      markCopied();
-    };
-    if (navigator.clipboard?.writeText) {
-      navigator.clipboard.writeText(text).then(markCopied).catch(copyWithFallback);
-    } else {
-      copyWithFallback();
-    }
-  };
-
   // Sort filtered requests for WAITING_SCHEDULING
   // CNH Brasil: mais novos primeiro (createdAt DESC)
   // Outros módulos: posição na fila global (updatedAt ASC — mais antigo = 1º)
@@ -2351,13 +2340,11 @@ const RequestManager: React.FC<RequestManagerProps> = ({
               key={status}
               className={`bg-white rounded-lg shadow-sm overflow-hidden transition-all ${isExpanded ? "ring-1 ring-black/5" : ""}`}
             >
-              <div
+              <button
+                onClick={() => toggleGroup(status)}
                 className={`w-full flex items-center justify-between p-5 ${bgColors[config.color]} ${borderColors[config.color]}`}
               >
-                <button
-                  onClick={() => toggleGroup(status)}
-                  className="flex items-center gap-4"
-                >
+                <div className="flex items-center gap-4">
                   <Icon className={`h-6 w-6 ${textColors[config.color]}`} />
                   <h3
                     className={`font-bold text-base ${textColors[config.color]}`}
@@ -2367,34 +2354,13 @@ const RequestManager: React.FC<RequestManagerProps> = ({
                   <span className="bg-white px-3 py-1 rounded-full text-sm font-bold text-gray-500 shadow-sm">
                     {items.length}
                   </span>
-                </button>
-                <div className="flex items-center gap-3">
-                  {status === ExamStatus.WAITING_RESULT && user.role === UserRole.ADMIN && items.length > 0 && (
-                    <button
-                      onClick={copyWaitingResultList}
-                      title="Copiar lista (CPF | CANDIDATO | DATA | CATEGORIA)"
-                      className={`flex items-center gap-2 px-3 py-1.5 rounded-lg text-xs font-bold shadow-sm border transition-colors ${
-                        copiedWaitingResult
-                          ? "bg-green-600 text-white border-green-600"
-                          : "bg-white text-gray-600 border-gray-200 hover:text-blue-600 hover:border-blue-300"
-                      }`}
-                    >
-                      <Copy className="h-3.5 w-3.5" />
-                      {copiedWaitingResult ? "Copiado!" : "Copiar Lista"}
-                    </button>
-                  )}
-                  <button
-                    onClick={() => toggleGroup(status)}
-                    className="text-gray-400"
-                  >
-                    {isExpanded ? (
-                      <ChevronUp className="h-6 w-6" />
-                    ) : (
-                      <ChevronDown className="h-6 w-6" />
-                    )}
-                  </button>
                 </div>
-              </div>
+                {isExpanded ? (
+                  <ChevronUp className="h-6 w-6 text-gray-400" />
+                ) : (
+                  <ChevronDown className="h-6 w-6 text-gray-400" />
+                )}
+              </button>
 
               {isExpanded && (
                 <>

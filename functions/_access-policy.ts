@@ -25,10 +25,6 @@ const settingsFields = [
   'pcdDefaultExamAddressLink', 'pcdMainSchedule', 'cnhBrasilMainSchedule',
   'blockWeekends', 'anoFabricacaoMaximo', 'cnhCpfAutofillEnabled',
 ];
-// Endereços/pátios: o examinador precisa deles para chegar ao local da prova
-// (modal "Endereços" no acesso especial do examinador).
-const schoolAddressFields = ['id', 'name', 'city', 'address', 'motoYardAddress', 'carYardAddress',
-  'categoryChangeYardAddress', 'yards'];
 const userFields = ['name', 'login', 'password', 'role', 'schoolId', 'examinerId', 'instructorId',
   'allowedModules', 'allowedLocationIds', 'allowedCadastroTabs', 'email', 'phone',
   'twoFactorEnabled', 'forcePasswordChange'];
@@ -55,52 +51,21 @@ export function recordModule(row: any, route = 'requests') {
   if (!row.schoolId || row.schoolId === 'CNH_BRASIL') return 'CNH_BRASIL';
   return 'CFC';
 }
-// ── Cache curto do grafo de permissões ───────────────────────────────────────
-// Antes, cada requisição da API carregava 10 tabelas completas para montar o
-// grafo. Agora ele é compartilhado por alguns segundos e invalidado em toda
-// mutação, o que mantém a autorização correta sem pagar o custo por request.
-const GRAPH_TTL_MS = 5_000;
-let graphGeneration = 0;
-const graphCache = new WeakMap<object, { at: number; generation: number; promise: Promise<any> }>();
-
-export function invalidateAccessGraph() {
-  graphGeneration += 1;
-}
-
 export async function accessPolicy(db: any, schema: any, user: any) {
   const staff = staffRoles.includes(user.role);
   const globalReader = staff || user.role === 'CONSULTANT';
   let graphPromise: Promise<any> | undefined;
-  // O grafo é montado uma única vez por requisição (memoizado) e reaproveitado
-  // entre as linhas. Antes cada linha refazia as 10 consultas completas.
-  const graph = () => {
-    if (graphPromise) return graphPromise;
-    const now = Date.now();
-    const cached = graphCache.get(db);
-    if (cached && cached.generation === graphGeneration && now - cached.at < GRAPH_TTL_MS) {
-      graphPromise = cached.promise;
-      return graphPromise;
-    }
-    const promise = (async () => {
-      const [schedules, instructors, schools, examiners, cnh, cfc, pcd, cfcSlots, pcdSlots, allCities] =
-        await Promise.all([
-          ...['examSchedules', 'instructors', 'drivingSchools', 'examiners',
-            'cnhbrasilRequests', 'cfcRequests', 'pcdRequests', 'cfcScheduleSlots', 'pcdScheduleSlots']
-            .map(name => db.select().from(schema[name])),
-          schema.cities ? db.select().from(schema.cities) : Promise.resolve([]),
-        ]);
-      return { schedules, instructors, schools, examiners, requests: [...cnh, ...cfc, ...pcd],
-        slots: [...cfcSlots, ...pcdSlots], cities: allCities };
-    })();
-    graphCache.set(db, { at: now, generation: graphGeneration, promise });
-    // Falha de leitura não deve ficar em cache.
-    promise.catch(() => {
-      const entry = graphCache.get(db);
-      if (entry?.promise === promise) graphCache.delete(db);
-    });
-    graphPromise = promise;
-    return graphPromise;
-  };
+  const graph = () => graphPromise ??= (async () => {
+    const [schedules, instructors, schools, examiners, cnh, cfc, pcd, cfcSlots, pcdSlots, allCities] =
+      await Promise.all([
+        ...['examSchedules', 'instructors', 'drivingSchools', 'examiners',
+          'cnhbrasilRequests', 'cfcRequests', 'pcdRequests', 'cfcScheduleSlots', 'pcdScheduleSlots']
+          .map(name => db.select().from(schema[name])),
+        schema.cities ? db.select().from(schema.cities) : Promise.resolve([]),
+      ]);
+    return { schedules, instructors, schools, examiners, requests: [...cnh, ...cfc, ...pcd],
+      slots: [...cfcSlots, ...pcdSlots], cities: allCities };
+  })();
   const hasValidLink = async () => {
     if (globalReader) return true;
     const g = await graph();
@@ -213,7 +178,7 @@ export async function accessPolicy(db: any, schema: any, user: any) {
           const g = await graph();
           if (examinerAssignedToRotationSchool(row, g)) {
             result.push({
-              ...pickFields(row, [...schoolAddressFields, 'examRotation']),
+              ...pickFields(row, ['id', 'name', 'city', 'examRotation']),
               mainSchedule: row.mainSchedule
                 ? {
                     active: Boolean(row.mainSchedule.active),
@@ -222,16 +187,16 @@ export async function accessPolicy(db: any, schema: any, user: any) {
                 : undefined,
             });
           } else {
-            result.push(pickFields(row, schoolAddressFields));
+            result.push(pickFields(row, ['id', 'name', 'city']));
           }
         } else {
-          result.push(pickFields(row, schoolAddressFields));
+          result.push(pickFields(row, ['id', 'name', 'city']));
         }
       } else if (user.role === 'EXAMINER' && ['requests', 'schedule-slots'].includes(route) &&
         row.status === 'WAITING_SCHEDULING') {
         result.push({
           ...pickFields(row, ['id', 'modulo', 'examType', 'schoolId', 'requestType', 'intendedCategory',
-            'categoryQuantities', 'observation', 'status', 'attendanceConfirmed', 'createdAt']),
+            'categoryQuantities', 'status', 'attendanceConfirmed', 'createdAt']),
           interestedExaminers: (row.interestedExaminers ?? []).filter((i: any) => i.examinerId === user.examinerId),
         });
       } else {

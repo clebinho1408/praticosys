@@ -3,7 +3,7 @@ import { db, users } from '@workspace/db';
 import * as schema from '@workspace/db';
 import type { Request, Response, NextFunction } from 'express';
 import { readSessionUser } from '../../../../functions/_session-user.js';
-import { accessPolicy, invalidateAccessGraph, sanitizeMutation, AccessDenied } from '../../../../functions/_access-policy.js';
+import { accessPolicy, sanitizeMutation, AccessDenied } from '../../../../functions/_access-policy.js';
 import { extractSessionAuth, isSafeMutationFromBrowser } from '../../../../functions/_session-cookie.js';
 import { writeSecurityEvent } from '../../../../functions/_auth-security.js';
 
@@ -46,8 +46,6 @@ export async function sessionAuth(req: Request, res: Response, next: NextFunctio
     (req as any).sessionUser = user;
     const policy = await accessPolicy(db, schema, user);
     await policy.authorize(route, req.method, req.body ?? {}, req.query as any);
-    // Mutações invalidam o cache do grafo de permissões para a próxima leitura.
-    if (!['GET', 'HEAD'].includes(req.method)) invalidateAccessGraph();
     (req as any).authorizedRoute = route;
     if (['POST', 'PUT', 'PATCH'].includes(req.method)) req.body = sanitizeMutation(route, req.body ?? {}, schema);
     const originalJson = res.json.bind(res);

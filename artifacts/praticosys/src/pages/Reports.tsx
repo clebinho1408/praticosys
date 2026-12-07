@@ -453,10 +453,7 @@ const Reports: React.FC<{ reportTypeProp?: string; user?: User }> = ({ reportTyp
         setLoading(true);
         try {
             const [reqs, scheds, instrs, sysSettings, results, schs, exams] = await Promise.all([
-                // Relatórios CFC/PCD só precisam das solicitações do próprio módulo.
-                // CNH mantém a consulta completa porque a lista de bancas depende
-                // de candidatos de todos os módulos para separar bancas vazias.
-                api.getRequests(reportType === 'cnh' ? undefined : { modulo: reportType === 'pcd' ? 'PCD' : 'CFC' }),
+                api.getRequests(),
                 api.getSchedules(),
                 api.getInstructorsAsync(),
                 api.getSettings(),

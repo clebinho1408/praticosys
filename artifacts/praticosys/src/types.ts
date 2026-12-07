@@ -155,7 +155,6 @@ export interface Examiner {
   id: string;
   name: string;
   registrationNumber: string; // Matrícula
-  email?: string | null; // E-mail do examinador
   canExamCommon?: boolean;
   canExamPCD?: boolean;
   categories?: string[]; // ['A', 'B', 'C', 'D', 'E', 'PCD']

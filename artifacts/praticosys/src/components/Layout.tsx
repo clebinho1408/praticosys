@@ -215,7 +215,7 @@ const Layout: React.FC<LayoutProps> = ({ children, user, onLogout }) => {
     }
 
     if (user.role === UserRole.ADMIN || user.role === UserRole.SUPERVISOR) {
-      items.push({ icon: Users, label: 'Cadastros', path: '/admin/cadastros' });
+      items.push({ icon: Users, label: 'Cadastros', path: '/admin/usuarios' });
     }
     if (user.role === UserRole.ADMIN) {
       items.push({ icon: Settings, label: 'Configurações', path: '/admin/configuracoes' });
@@ -414,7 +414,7 @@ const Layout: React.FC<LayoutProps> = ({ children, user, onLogout }) => {
                          location.pathname.includes('pcd/candidatos') ? 'Exame Prático PCD — Candidatos' :
                          location.pathname.includes('pcd/relatorios') ? 'Exame Prático PCD — Relatórios' :
                          location.pathname.includes('pcd/dashboard') ? 'Exame Prático PCD — Dashboard' :
-                         location.pathname.includes('cadastros') || location.pathname.includes('usuarios') ? 'Administração' :
+                         location.pathname.includes('usuarios') ? 'Administração' :
                          location.pathname.includes('configuracoes') ? 'Configurações' :
                          location.pathname === '/admin/dashboard' ? 'Painel de Controle' : 'Painel Principal'}
                      </h2>

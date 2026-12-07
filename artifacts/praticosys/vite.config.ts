@@ -23,29 +23,6 @@ export default defineConfig({
   build: {
     outDir: path.resolve(import.meta.dirname, "dist/public"),
     emptyOutDir: true,
-    target: "es2020",
-    minify: "esbuild",
-    cssCodeSplit: true,
-    sourcemap: false,
-    // Não recalcula o tamanho gzip de cada arquivo (build mais rápido).
-    reportCompressedSize: false,
-    chunkSizeWarningLimit: 1200,
-    rollupOptions: {
-      output: {
-        // Separa as libs pesadas em chunks próprios: o navegador baixa cada uma
-        // uma única vez e reaproveita o cache entre deploys/rotas.
-        manualChunks(id) {
-          if (!id.includes("node_modules")) return undefined;
-          if (id.includes("recharts") || id.includes("d3-")) return "charts";
-          if (id.includes("framer-motion") || id.includes("/motion/")) return "motion";
-          if (id.includes("@radix-ui")) return "radix";
-          if (id.includes("react-router") || id.includes("/wouter/")) return "router";
-          if (id.includes("react-dom") || id.includes("scheduler")) return "react-vendor";
-          if (id.includes("/react/")) return "react-vendor";
-          return "vendor";
-        },
-      },
-    },
   },
   server: {
     port,

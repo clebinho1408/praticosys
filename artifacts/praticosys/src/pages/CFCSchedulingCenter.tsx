@@ -450,7 +450,7 @@ const CFCSchedulingCenter: React.FC<CFCSchedulingCenterProps> = ({ user }) => {
     if (!silent) setLoading(true);
     try {
       const [reqs, slots, schs, citiesData, exms, settings, blocked, results] = await Promise.all([
-        api.getRequests({ modulo: 'CFC' }),
+        api.getRequests(),
         api.getScheduleSlots().catch(() => [] as any[]),   // nova tabela — fallback vazio se não existir ainda
         api.getSchoolsAsync(),
         api.getCities().catch(() => [] as City[]),
@@ -508,7 +508,7 @@ const CFCSchedulingCenter: React.FC<CFCSchedulingCenterProps> = ({ user }) => {
       
       if (updatePromises.length > 0) {
         await Promise.all(updatePromises);
-        const updatedReqs = await api.getRequests({ modulo: 'CFC' });
+        const updatedReqs = await api.getRequests();
         cfcReqs = updatedReqs.filter(isCfcCandidate);
       }
       
@@ -2273,15 +2273,14 @@ const CFCSchedulingCenter: React.FC<CFCSchedulingCenterProps> = ({ user }) => {
                           <div className="text-sm text-slate-700">
                             <span className="font-bold">Exame:</span> {getExamTypeLabel(req)}
                           </div>
+                          {req.observation && (
+                            <div className="text-sm text-red-600">
+                              <span className="font-bold">Obs.:</span> {cleanObsFromQty(req.observation)}
+                            </div>
+                          )}
                           <div className="text-sm text-slate-700">
                             <span className="font-bold">Cidade da Autoescola:</span>{' '}
                             {reqSchool?.city ? <span className="uppercase">{reqSchool.city}</span> : <span className="text-slate-400 italic">Não informada</span>}
-                          </div>
-                          <div className="text-sm text-red-600">
-                            <span className="font-bold">Observações:</span>{' '}
-                            {cleanObsFromQty(req.observation)
-                              ? <span>{cleanObsFromQty(req.observation)}</span>
-                              : <span className="italic font-normal">Não informada</span>}
                           </div>
                           <div className="text-[10px] text-slate-400">
                             Cadastrado em: {formattedDate}

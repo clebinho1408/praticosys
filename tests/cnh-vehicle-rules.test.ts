@@ -5,7 +5,9 @@ import {
   UNACCREDITED_VEHICLE_WARNING,
   canUseManualPlateInCnh,
   checkSelectedVehicleAccreditation,
+  detectSavedManualPlatesForRequest,
   extractCategoryValue,
+  isSavedManualPlate,
   stripUiOnlyRequestFlags,
 } from '../artifacts/praticosys/src/lib/cnhVehicleRules';
 
@@ -136,6 +138,56 @@ test('checkSelectedVehicleAccreditation skips check for manual plate, A DEFINIR,
       instructors: sampleInstructors,
     }).isAccredited,
     true,
+  );
+});
+
+test('isSavedManualPlate and detectSavedManualPlatesForRequest identify manually entered plates without flagging instructor plates', () => {
+  assert.equal(
+    isSavedManualPlate({
+      instructorName: 'JOAO INSTRUTOR',
+      plate: 'MAN1234',
+      category: 'B',
+      instructors: sampleInstructors,
+    }),
+    true,
+  );
+  assert.equal(
+    isSavedManualPlate({
+      instructorName: 'JOAO INSTRUTOR',
+      plate: 'UNA9C88',
+      category: 'B',
+      instructors: sampleInstructors,
+    }),
+    false,
+  );
+  assert.equal(
+    isSavedManualPlate({
+      instructorName: 'JOAO INSTRUTOR',
+      plate: 'ACC1B23',
+      category: 'B',
+      instructors: sampleInstructors,
+    }),
+    false,
+  );
+  assert.equal(
+    isSavedManualPlate({
+      instructorName: 'JOAO INSTRUTOR',
+      plate: 'A DEFINIR',
+      category: 'B',
+      instructors: sampleInstructors,
+    }),
+    false,
+  );
+  assert.deepEqual(
+    detectSavedManualPlatesForRequest(
+      {
+        intendedCategory: 'AB',
+        instructor: 'Moto: JOAO INSTRUTOR / Carro: JOAO INSTRUTOR',
+        vehiclePlate: 'Moto: MOT9Z99 / Carro: ACC1B23',
+      },
+      sampleInstructors,
+    ),
+    { A: 'MOT9Z99', B: null },
   );
 });
 

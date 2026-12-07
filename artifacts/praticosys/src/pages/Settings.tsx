@@ -1051,7 +1051,7 @@ const Settings: React.FC<{ user: User }> = ({ user }) => {
 
                     {activeSubTabCNH === 'LOGS' && (
                         <div className="space-y-4 animate-fadeIn">
-                            <div className="flex flex-wrap items-center justify-between gap-3">
+                            <div className="flex items-center justify-between">
                                 <div className="flex items-center gap-2">
                                     <ScrollText className="h-5 w-5 text-blue-600" />
                                     <h3 className="text-sm font-bold text-slate-800 uppercase tracking-wider">Logs de Registro — CNH do Brasil</h3>
@@ -1079,96 +1079,41 @@ const Settings: React.FC<{ user: User }> = ({ user }) => {
                                     <p className="text-xs text-gray-400 mt-1">As ações em Candidatos e Bancas do CNH do Brasil aparecerão aqui.</p>
                                 </div>
                             ) : (
-                                <div className="w-full overflow-x-auto rounded-xl border border-gray-200 shadow-sm">
-                                    <table className="w-full min-w-[780px] text-sm table-fixed">
+                                <div className="overflow-x-auto rounded-xl border border-gray-200 shadow-sm">
+                                    <table className="min-w-full text-sm">
                                         <thead>
                                             <tr className="bg-gray-50 border-b border-gray-200">
-                                                <th className="w-[130px] px-3 py-3 text-left text-[11px] font-bold text-gray-500 uppercase tracking-wider">Data / Hora</th>
-                                                <th className="w-[170px] px-3 py-3 text-left text-[11px] font-bold text-gray-500 uppercase tracking-wider">Usuário</th>
-                                                <th className="w-[190px] px-3 py-3 text-left text-[11px] font-bold text-gray-500 uppercase tracking-wider">Candidato</th>
-                                                <th className="w-[150px] px-3 py-3 text-left text-[11px] font-bold text-gray-500 uppercase tracking-wider">Ação</th>
-                                                <th className="px-3 py-3 text-left text-[11px] font-bold text-gray-500 uppercase tracking-wider">Detalhes</th>
+                                                <th className="px-4 py-3 text-left text-xs font-bold text-gray-500 uppercase tracking-wider whitespace-nowrap">Data / Hora</th>
+                                                <th className="px-4 py-3 text-left text-xs font-bold text-gray-500 uppercase tracking-wider whitespace-nowrap">Usuário</th>
+                                                <th className="px-4 py-3 text-left text-xs font-bold text-gray-500 uppercase tracking-wider whitespace-nowrap">CPF</th>
+                                                <th className="px-4 py-3 text-left text-xs font-bold text-gray-500 uppercase tracking-wider">Nome do Candidato</th>
+                                                <th className="px-4 py-3 text-left text-xs font-bold text-gray-500 uppercase tracking-wider whitespace-nowrap">Ação</th>
                                             </tr>
                                         </thead>
                                         <tbody className="divide-y divide-gray-100 bg-white">
                                             {cnhLogs.map((log: any) => {
-                                                let details: any = log.details;
-                                                if (typeof details === 'string') {
-                                                    try { details = JSON.parse(details || '{}'); } catch { details = {}; }
-                                                }
-                                                details = details ?? {};
+                                                const details = typeof log.details === 'string' ? JSON.parse(log.details || '{}') : (log.details ?? {});
                                                 const dt = log.created_at || log.createdAt;
-                                                const parsed = dt ? new Date(dt) : null;
-                                                const valid = parsed && !Number.isNaN(parsed.getTime());
-                                                // Horário oficial de Brasília — independe do fuso do navegador.
-                                                const datePart = valid
-                                                    ? parsed!.toLocaleDateString('pt-BR', { timeZone: 'America/Sao_Paulo' })
-                                                    : '—';
-                                                const timePart = valid
-                                                    ? parsed!.toLocaleTimeString('pt-BR', { timeZone: 'America/Sao_Paulo', hour: '2-digit', minute: '2-digit', second: '2-digit' })
-                                                    : '';
+                                                const formatted = dt ? new Date(dt).toLocaleString('pt-BR', { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' }) : '—';
                                                 const actionColors: Record<string, string> = {
-                                                    'Foi cadastrado': 'bg-green-100 text-green-700 border-green-200',
-                                                    'Foi excluído': 'bg-red-100 text-red-700 border-red-200',
-                                                    'Foi adicionado na Banca': 'bg-blue-100 text-blue-700 border-blue-200',
-                                                    'Foi excluído da Banca': 'bg-orange-100 text-orange-700 border-orange-200',
-                                                    'Foi modificado': 'bg-slate-100 text-slate-700 border-slate-200',
+                                                    'Foi cadastrado': 'bg-green-100 text-green-700',
+                                                    'Foi excluído': 'bg-red-100 text-red-700',
+                                                    'Foi adicionado na Banca': 'bg-blue-100 text-blue-700',
+                                                    'Foi excluído da Banca': 'bg-orange-100 text-orange-700',
+                                                    'Foi modificado': 'bg-gray-100 text-gray-700',
                                                 };
-                                                const color = actionColors[log.action] ?? 'bg-gray-100 text-gray-600 border-gray-200';
-                                                const roleLabels: Record<string, string> = {
-                                                    ADMIN: 'Administrador',
-                                                    SUPERVISOR: 'Supervisor',
-                                                    OPERATOR: 'Operador',
-                                                    CONSULTANT: 'Consultor',
-                                                };
-                                                const role = log.user_role || log.userRole || '';
-                                                const rawCpf = details.cpf ? String(details.cpf) : '';
-                                                const cpf = rawCpf && !rawCpf.includes('*')
-                                                    ? rawCpf.replace(/(\d{3})(\d{3})(\d{3})(\d{2})/, '$1.$2.$3-$4')
-                                                    : rawCpf || '—';
-                                                const bancaInfo = [
-                                                    details.bancaCode ? `Banca ${details.bancaCode}` : (details.bancaId ? `Banca ${String(details.bancaId).slice(0, 8)}` : ''),
-                                                    details.bancaDate ? new Date(`${details.bancaDate}T12:00:00`).toLocaleDateString('pt-BR') : '',
-                                                    details.bancaTime ? `${details.bancaTime}` : '',
-                                                ].filter(Boolean).join(' • ');
-                                                const examinersText = Array.isArray(details.bancaExaminers) && details.bancaExaminers.length
-                                                    ? details.bancaExaminers.join(', ')
-                                                    : '';
-                                                const changedFieldsText = Array.isArray(details.changedFields) && details.changedFields.length
-                                                    ? details.changedFields.join(', ')
-                                                    : '';
+                                                const color = actionColors[log.action] ?? 'bg-gray-100 text-gray-600';
+                                                const cpf = details.cpf ? details.cpf.replace(/(\d{3})(\d{3})(\d{3})(\d{2})/, '$1.$2.$3-$4') : '—';
                                                 return (
-                                                    <tr key={log.id} className="hover:bg-gray-50 transition-colors align-top">
-                                                        <td className="px-3 py-3 whitespace-nowrap">
-                                                            <div className="text-gray-700 font-mono text-xs">{datePart}</div>
-                                                            <div className="text-gray-400 font-mono text-[11px]">{timePart || '—'}</div>
-                                                        </td>
-                                                        <td className="px-3 py-3">
-                                                            <div className="text-gray-800 font-medium break-words leading-snug">{log.user_name || log.userName || '—'}</div>
-                                                            {role && <div className="text-[11px] text-gray-400">{roleLabels[role] ?? role}</div>}
-                                                        </td>
-                                                        <td className="px-3 py-3">
-                                                            <div className="text-gray-800 font-medium break-words leading-snug">{details.name || '—'}</div>
-                                                            <div className="text-[11px] text-gray-400 font-mono break-all">{cpf}</div>
-                                                        </td>
-                                                        <td className="px-3 py-3">
-                                                            <span className={`inline-flex items-center px-2.5 py-1 rounded-full text-[11px] font-semibold border leading-tight ${color}`}>
+                                                    <tr key={log.id} className="hover:bg-gray-50 transition-colors">
+                                                        <td className="px-4 py-3 text-gray-600 whitespace-nowrap font-mono text-xs">{formatted}</td>
+                                                        <td className="px-4 py-3 text-gray-800 whitespace-nowrap">{log.user_name || log.userName || '—'}</td>
+                                                        <td className="px-4 py-3 text-gray-700 whitespace-nowrap font-mono text-xs">{cpf}</td>
+                                                        <td className="px-4 py-3 text-gray-800 max-w-xs truncate">{details.name || '—'}</td>
+                                                        <td className="px-4 py-3 whitespace-nowrap">
+                                                            <span className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-semibold ${color}`}>
                                                                 {log.action}
                                                             </span>
-                                                        </td>
-                                                        <td className="px-3 py-3 text-xs text-gray-600">
-                                                            {bancaInfo && (
-                                                                <div className="font-medium text-gray-700 break-words leading-snug">{bancaInfo}</div>
-                                                            )}
-                                                            {examinersText && (
-                                                                <div className="text-gray-500 break-words leading-snug">Examinador(es): {examinersText}</div>
-                                                            )}
-                                                            {changedFieldsText && (
-                                                                <div className="text-gray-500 break-words leading-snug">Alterado: {changedFieldsText}</div>
-                                                            )}
-                                                            {!bancaInfo && !examinersText && !changedFieldsText && (
-                                                                <span className="text-gray-300">—</span>
-                                                            )}
                                                         </td>
                                                     </tr>
                                                 );
@@ -1177,9 +1122,7 @@ const Settings: React.FC<{ user: User }> = ({ user }) => {
                                     </table>
                                 </div>
                             )}
-                            <p className="text-xs text-gray-400 text-right">
-                                {cnhLogs.length > 0 ? `${cnhLogs.length} registro(s) — ` : ''}até 300 registros mais recentes (horário de Brasília)
-                            </p>
+                            <p className="text-xs text-gray-400 text-right">Mostrando até 300 registros mais recentes</p>
                         </div>
                     )}
 

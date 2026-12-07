@@ -5,7 +5,6 @@ import {
   isValidScaleTime,
   normalizeScaleTime,
 } from './_school-schedule.js';
-import { calculateBancaStatus } from './_banca-status.js';
 import {
   isExaminerBlockedOnDateTime,
   isSystemDateBlockedForRotation,
@@ -127,7 +126,10 @@ export function calculateScheduleStatus(
   }
   const examDate = new Date(`${cleanDate}T${normTime}`);
   if (Number.isNaN(examDate.getTime())) return (currentStatus as any) || 'OPEN';
-  return calculateBancaStatus(cleanDate, normTime, currentStatus, now);
+  const msPerHr = 60 * 60 * 1000;
+  if (now > new Date(examDate.getTime() + 4 * msPerHr)) return 'CONCLUDED';
+  if (now > new Date(examDate.getTime() - 12 * msPerHr)) return 'CLOSED';
+  return 'OPEN';
 }
 
 export function isSchoolEligibleForCnhAutoBancas(school: AutoBancaSchoolLike): boolean {

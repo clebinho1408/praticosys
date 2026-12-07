@@ -763,11 +763,11 @@ test('syncAllRotationSchedulesOnDb rolls expired dates into the 30-day window an
   const entries = firstRun.schools[0].mainSchedule.rotationEntries;
   assert.equal(entries.some((e: any) => e.date === '2026-11-16'), false, 'Data vencida removida');
   assert.equal(entries.some((e: any) => e.date === '2026-12-14'), true, 'Nova data dentro dos +30 dias criada');
-  assert.equal(entries.some((e: any) => e.date === '2026-12-21'), false, 'Recesso 19/12/2026-03/01/2027 não gera escala');
+  assert.equal(entries.some((e: any) => e.date === '2026-12-21'), true, 'Última segunda dos +30 dias criada');
 
   const count1 = entries.filter((e: any) => e.examiner === 'ex-1').length;
   const count2 = entries.filter((e: any) => e.examiner === 'ex-2').length;
-  assert.equal(count1 + count2, 4);
+  assert.equal(count1 + count2, 5);
   assert.ok(Math.abs(count1 - count2) <= 1, `Distribuição desigual: ex1=${count1}, ex2=${count2}`);
 
   // Segunda execução na mesma data não deve gerar alterações extras

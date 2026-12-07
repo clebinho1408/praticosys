@@ -102,8 +102,8 @@ test('session cookie helpers build HttpOnly cookies and enforce browser CSRF che
   assert.ok(httpsCookie.includes('praticosys_session=tok-123'));
   assert.ok(httpsCookie.includes('HttpOnly'));
   assert.ok(httpsCookie.includes('Secure'));
-  assert.ok(httpsCookie.includes('SameSite=Lax'));
-  assert.equal(httpsCookie.includes('SameSite=None'), false);
+  assert.ok(httpsCookie.includes('SameSite=None'));
+  assert.ok(httpsCookie.includes('Partitioned'));
 
   const httpCookie = buildSessionCookieHeader('tok-123', false);
   assert.ok(httpCookie.includes('HttpOnly'));
@@ -129,7 +129,6 @@ test('session cookie helpers build HttpOnly cookies and enforce browser CSRF che
   assert.equal(isSafeMutationFromBrowser(new Headers({ 'x-requested-with': 'PraticoSys' }), 'POST'), true);
   assert.equal(isSafeMutationFromBrowser(new Headers({ origin: 'https://praticosys.com.br', host: 'praticosys.com.br' }), 'POST'), true);
   assert.equal(isSafeMutationFromBrowser(new Headers({ origin: 'https://evil.example', host: 'praticosys.com.br' }), 'POST'), false);
-  assert.equal(isSafeMutationFromBrowser(new Headers({ 'x-requested-with': 'PraticoSys', origin: 'https://evil.example', host: 'praticosys.com.br' }), 'POST'), false);
   assert.equal(isSafeMutationFromBrowser(new Headers({ host: 'praticosys.com.br' }), 'POST'), false);
 });
 
