@@ -56,7 +56,10 @@ export function buildSessionCookieHeader(token: string, isHttps: boolean, maxAge
     `Max-Age=${Math.max(0, Math.floor(maxAgeSeconds))}`,
   ];
   if (isHttps) {
-    parts.push('Secure', 'SameSite=None', 'Partitioned');
+    // O frontend chama a API no mesmo host (/api) e o app não é embutido em
+    // iframe: não há necessidade de SameSite=None. Manter Lax reduz de forma
+    // estrutural a superfície de CSRF (o cookie não acompanha POST cross-site).
+    parts.push('Secure', 'SameSite=Lax');
   } else {
     parts.push('SameSite=Lax');
   }
@@ -72,17 +75,23 @@ export function isSafeMutationFromBrowser(
   method: string,
 ): boolean {
   if (!['POST', 'PUT', 'PATCH', 'DELETE'].includes(method.toUpperCase())) return true;
-  const xRequestedWith = headers.get('x-requested-with')?.trim();
-  if (xRequestedWith) return true;
 
   const origin = headers.get('origin')?.trim();
   const host = (headers.get('x-forwarded-host') || headers.get('host'))?.split(',')[0]?.trim().toLowerCase();
-  if (origin && host) {
+
+  // Com Origin presente ele é a fonte de verdade: um X-Requested-With qualquer
+  // NÃO pode dispensar a comparação com o host (evita bypass de CSRF caso o
+  // CORS fique permissivo no futuro).
+  if (origin) {
+    if (!host) return false;
     try {
       return new URL(origin).host.toLowerCase() === host;
     } catch {
       return false;
     }
   }
-  return false;
+
+  // Sem Origin (clientes não-navegador, ex.: scripts com Bearer token):
+  // exige o marcador explícito que o cliente oficial envia.
+  return Boolean(headers.get('x-requested-with')?.trim());
 }

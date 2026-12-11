@@ -78,6 +78,14 @@ export interface RotationScheduleEntry {
   manual?: boolean;  // true if manually edited or added
 }
 
+export interface ScheduledScaleChange {
+  frequency: '1_WEEK' | '2_WEEK' | '3_WEEK' | '2_DAY' | '15_DAYS';
+  days: string[];
+  slots: { time: string; examiner: string; day?: string }[];
+  autoescolaDate: string; // 'YYYY-MM-DD' — primeira prova já com a escala alterada
+  escalaDate: string;    // 'YYYY-MM-DD' — escala muda automaticamente para a nova escala
+}
+
 export interface SchoolSchedule {
   frequency: '1_WEEK' | '2_WEEK' | '3_WEEK' | '2_DAY' | '15_DAYS';
   days: string[]; // ['SEG', 'TER', ...]
@@ -89,6 +97,7 @@ export interface SchoolSchedule {
   rotationConfig?: RotationConfig | null;
   rotationEntries?: RotationScheduleEntry[] | null;
   suppressedRotationDates?: string[] | null;
+  scheduledChange?: ScheduledScaleChange | null;
 }
 
 export type SchoolYardType = 'MOTO' | 'CARRO' | 'MUDANCA';
@@ -155,6 +164,7 @@ export interface Examiner {
   id: string;
   name: string;
   registrationNumber: string; // Matrícula
+  email?: string | null; // E-mail do examinador
   canExamCommon?: boolean;
   canExamPCD?: boolean;
   categories?: string[]; // ['A', 'B', 'C', 'D', 'E', 'PCD']
@@ -210,6 +220,9 @@ export interface ExamSchedule {
   maxSlotsB: number; // Limit for Car
   type: ExamType;
   status: 'OPEN' | 'CLOSED' | 'CONCLUDED' | 'CANCELLED';
+  emailStatus?: 'SENT' | 'ERROR' | null; // Status do envio da lista por e-mail ao fechar
+  emailError?: string | null; // Mensagem de erro, se o envio falhou
+  emailSentAt?: string | null; // Quando o e-mail foi enviado
   cancellationReason?: string; // New: Reason if cancelled
   locationId?: string | null; // Local Padrão (exam location)
 }

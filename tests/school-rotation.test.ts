@@ -19,6 +19,8 @@ import {
   isExaminerEligibleForSchool,
   resolveExaminerSchoolRotationConstraints,
   addCalendarDays,
+  resolveRotationHorizonDays,
+  rotationTurnOf,
 } from '../functions/_school-rotation.js';
 import {
   resolveSchoolScaleForDate,
@@ -284,7 +286,8 @@ test('rolls past dates out, tops up +30 days, and preserves manual edits and sup
   assert.equal(manualEntry?.time, '15:30');
   assert.equal(manualEntry?.examiner, 'ex-b');
   assert.equal(manualEntry?.manual, true);
-  assert.equal(rolled.entries.some(e => e.date === '2026-12-21'), true, 'Nova segunda-feira dentro dos +30 dias foi adicionada');
+  assert.equal(rolled.entries.some(e => e.date === '2026-12-14'), true, 'Segunda-feira mantida dentro dos +30 dias');
+  assert.equal(rolled.entries.some(e => e.date === '2026-12-21'), false, 'Recesso de 19/12/2026 a 03/01/2027 não gera escala');
 });
 
 test('resolveSchoolScaleForDate and planFixedScales support Escala Rodizio active as Escala Principal', () => {
@@ -794,8 +797,8 @@ test('buildExaminerUpcomingSchedules lists next 30 days with date, time, schoolN
           { id: 'past', date: '2026-11-20', time: '08:00', examiner: 'ex-1', manual: false }, // passou -> deve sair
           { id: 'today', date: '2026-11-21', time: '10:00', examiner: 'ex-1', manual: false }, // hoje -> aparece
           { id: 'other', date: '2026-11-25', time: '10:00', examiner: 'ex-2', manual: false }, // outro examinador
-          { id: 'd30', date: '2026-12-21', time: '14:00', examiner: 'ex-1', manual: false }, // +30 dias -> aparece
-          { id: 'd31', date: '2026-12-22', time: '14:00', examiner: 'ex-1', manual: false }, // >30 dias -> fora
+          { id: 'd30', date: '2026-12-18', time: '14:00', examiner: 'ex-1', manual: false }, // dentro dos +30 dias (fora do recesso) -> aparece
+          { id: 'd31', date: '2027-01-04', time: '14:00', examiner: 'ex-1', manual: false }, // >30 dias -> fora
         ],
       },
       provisionalSchedule: { active: false, days: [], slots: [] },
@@ -846,8 +849,8 @@ test('buildExaminerUpcomingSchedules lists next 30 days with date, time, schoolN
       '2026-11-21|10:00|AUTOESCOLA RODIZIO',
       '2026-11-23|09:00|AUTOESCOLA TIJUCAS',
       '2026-11-26|15:30|AUTOESCOLA PROVISORIA',
+      '2026-12-18|14:00|AUTOESCOLA RODIZIO',
       '2026-12-21|09:00|AUTOESCOLA TIJUCAS',
-      '2026-12-21|14:00|AUTOESCOLA RODIZIO',
     ],
   );
 
@@ -1070,7 +1073,7 @@ test('formatExaminerUpcomingSchedulesWhatsApp formats title, items, and footer n
 
   const lines = message.split('\n');
   assert.deepEqual(lines, [
-    '*Escala Prova Prática dos próximos 30 dias*',
+    '*Escala Prova Prática dos próximos 60 dias*',
     '',
     'Examinador: *EXAMINADOR TESTE*',
     '',
@@ -1568,4 +1571,124 @@ test('allocates scarce availableDates fairly even when an examiner is only free 
   const aliceCount = synced.entries.filter(e => e.examiner === 'ex-a').length;
   assert.equal(zecaCount, 2, `ZECA deveria receber ambas as datas disponíveis (recebeu ${zecaCount})`);
   assert.equal(aliceCount, 6);
+});
+
+test('resolveRotationHorizonDays estende até 29/01/2027 e volta a 30 dias depois', () => {
+  assert.equal(resolveRotationHorizonDays('2026-12-04'), 56); // 04/12/2026 -> 29/01/2027
+  assert.equal(resolveRotationHorizonDays('2027-01-29'), 30);
+  assert.equal(resolveRotationHorizonDays('2027-01-30'), 30);
+  assert.equal(resolveRotationHorizonDays('2027-06-01'), 30);
+});
+
+test('syncRollingRotationSchedule não gera escalas no recesso de 19/12/2026 a 03/01/2027 e vai até 29/01/2027', () => {
+  const ex = makeExaminer('ex-r', {
+    rotationAvailability: {
+      days: ['SEG', 'TER', 'QUA', 'QUI', 'SEX'],
+      defaultTime: '09:00',
+      examsPerDay: 1 as const,
+      cityIds: ['c1'],
+      availableDates: expandAvailableDates(['SEG', 'TER', 'QUA', 'QUI', 'SEX'], ['09:00'], '2026-12-04', 90),
+    },
+  });
+
+  const synced = syncRollingRotationSchedule({
+    currentSchoolId: 'sch-recesso',
+    schoolCity: 'ITAPEMA',
+    config: { days: ['SEG', 'TER', 'QUA', 'QUI', 'SEX'], startTime: '08:00', endTime: '18:00' },
+    examiners: [ex],
+    cities,
+    today: '2026-12-04',
+  });
+
+  assert.ok(synced.entries.length > 0);
+  assert.equal(
+    synced.entries.some(e => e.date >= '2026-12-19' && e.date <= '2027-01-03'),
+    false,
+    'nenhuma escala deve existir durante o recesso',
+  );
+  assert.equal(synced.entries.some(e => e.date === '2026-12-18'), true);
+  assert.equal(synced.entries.some(e => e.date === '2027-01-04'), true);
+  assert.equal(synced.entries.some(e => e.date > '2027-01-29'), false);
+});
+
+test('entradas automáticas antigas dentro do recesso são removidas na ressincronização', () => {
+  const ex = makeExaminer('ex-old', {
+    rotationAvailability: {
+      days: ['SEG', 'TER', 'QUA', 'QUI', 'SEX'],
+      defaultTime: '09:00',
+      examsPerDay: 1 as const,
+      cityIds: ['c1'],
+    },
+  });
+
+  const synced = syncRollingRotationSchedule({
+    currentSchoolId: 'sch-old',
+    schoolCity: 'ITAPEMA',
+    config: { days: ['SEG', 'TER', 'QUA', 'QUI', 'SEX'], startTime: '08:00', endTime: '18:00' },
+    existingEntries: [
+      { id: 'auto-recesso', date: '2026-12-22', time: '09:00', examiner: 'ex-old', manual: false },
+    ],
+    examiners: [ex],
+    cities,
+    today: '2026-12-04',
+  });
+
+  assert.equal(synced.entries.some(e => e.date === '2026-12-22'), false);
+});
+
+test('alterna manhã e tarde na mesma semana quando o examinador tem os dois horários disponíveis', () => {
+  const ex = makeExaminer('ex-turnos', {
+    rotationAvailability: {
+      days: ['SEG', 'TER'],
+      defaultTime: '09:00',
+      secondDefaultTime: '14:00',
+      examsPerDay: 2 as const,
+      cityIds: ['c1'],
+    },
+  });
+
+  const synced = syncRollingRotationSchedule({
+    currentSchoolId: 'sch-turnos',
+    schoolCity: 'ITAPEMA',
+    config: { days: ['SEG', 'TER'], startTime: '08:00', endTime: '18:00' },
+    examiners: [ex],
+    cities,
+    today: '2026-11-23', // segunda-feira
+    horizonDays: 7,
+  });
+
+  const weekEntries = synced.entries
+    .filter(e => e.date >= '2026-11-23' && e.date <= '2026-11-29')
+    .sort((a, b) => a.date.localeCompare(b.date));
+  assert.equal(weekEntries.length, 2);
+  assert.deepEqual(weekEntries.map(e => rotationTurnOf(e.time)), ['MANHA', 'TARDE']);
+});
+
+test('buildExaminerUpcomingSchedules não lista escalas de rodízio durante o recesso', () => {
+  const ex = makeExaminer('ex-1', { name: 'EXAMINADOR UM' });
+  const schools = [
+    {
+      id: 'sch-rec',
+      name: 'AUTOESCOLA RECESSO',
+      city: 'ITAPEMA',
+      examRotation: true,
+      mainSchedule: {
+        active: true,
+        rotationConfig: { days: ['TER'], startTime: '08:00', endTime: '18:00' },
+        rotationEntries: [
+          { id: 'ok', date: '2027-01-05', time: '09:00', examiner: 'ex-1', manual: false },
+          { id: 'rec', date: '2026-12-29', time: '09:00', examiner: 'ex-1', manual: false },
+        ],
+      },
+      provisionalSchedule: { active: false },
+    },
+  ];
+
+  const items = buildExaminerUpcomingSchedules({
+    examiner: ex,
+    schools,
+    today: '2026-12-04',
+  });
+
+  assert.deepEqual(items.map(i => i.date), ['2027-01-05']);
 });

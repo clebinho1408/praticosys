@@ -5,9 +5,8 @@ import {
   UNACCREDITED_VEHICLE_WARNING,
   canUseManualPlateInCnh,
   checkSelectedVehicleAccreditation,
-  detectSavedManualPlatesForRequest,
   extractCategoryValue,
-  isSavedManualPlate,
+  isManualPlateEntry,
   stripUiOnlyRequestFlags,
 } from '../artifacts/praticosys/src/lib/cnhVehicleRules';
 
@@ -141,9 +140,10 @@ test('checkSelectedVehicleAccreditation skips check for manual plate, A DEFINIR,
   );
 });
 
-test('isSavedManualPlate and detectSavedManualPlatesForRequest identify manually entered plates without flagging instructor plates', () => {
+test('isManualPlateEntry detects plates typed manually when reopening a saved candidate', () => {
+  // Placa digitada manualmente (não existe na lista de veículos do instrutor).
   assert.equal(
-    isSavedManualPlate({
+    isManualPlateEntry({
       instructorName: 'JOAO INSTRUTOR',
       plate: 'MAN1234',
       category: 'B',
@@ -151,8 +151,9 @@ test('isSavedManualPlate and detectSavedManualPlatesForRequest identify manually
     }),
     true,
   );
+  // Placa cadastrada no instrutor (selecionada na lista) não é manual.
   assert.equal(
-    isSavedManualPlate({
+    isManualPlateEntry({
       instructorName: 'JOAO INSTRUTOR',
       plate: 'UNA9C88',
       category: 'B',
@@ -160,17 +161,28 @@ test('isSavedManualPlate and detectSavedManualPlatesForRequest identify manually
     }),
     false,
   );
+  // Veículo de outra categoria não conta como placa do instrutor.
   assert.equal(
-    isSavedManualPlate({
+    isManualPlateEntry({
       instructorName: 'JOAO INSTRUTOR',
-      plate: 'ACC1B23',
+      plate: 'MOT1A11',
       category: 'B',
+      instructors: sampleInstructors,
+    }),
+    true,
+  );
+  assert.equal(
+    isManualPlateEntry({
+      instructorName: 'JOAO INSTRUTOR',
+      plate: 'MOT1A11',
+      category: 'A',
       instructors: sampleInstructors,
     }),
     false,
   );
+  // Sem placa, sem instrutor ou opções especiais não é entrada manual.
   assert.equal(
-    isSavedManualPlate({
+    isManualPlateEntry({
       instructorName: 'JOAO INSTRUTOR',
       plate: 'A DEFINIR',
       category: 'B',
@@ -178,16 +190,14 @@ test('isSavedManualPlate and detectSavedManualPlatesForRequest identify manually
     }),
     false,
   );
-  assert.deepEqual(
-    detectSavedManualPlatesForRequest(
-      {
-        intendedCategory: 'AB',
-        instructor: 'Moto: JOAO INSTRUTOR / Carro: JOAO INSTRUTOR',
-        vehiclePlate: 'Moto: MOT9Z99 / Carro: ACC1B23',
-      },
-      sampleInstructors,
-    ),
-    { A: 'MOT9Z99', B: null },
+  assert.equal(
+    isManualPlateEntry({
+      instructorName: 'PROVA DE DIRECAO PCD',
+      plate: 'MAN1234',
+      category: 'B',
+      instructors: sampleInstructors,
+    }),
+    false,
   );
 });
 

@@ -5,7 +5,7 @@ import { User, UserRole, OperatorModule, DrivingSchool, SchoolYard, SchoolYardTy
 import { isDateBlocked, canPauseScheduleOn } from '../lib/dateBlocking';
 import DatePicker from '../components/DatePicker';
 import { businessDate, visibleProvisionalDates, matchesSchoolScale, SchoolScaleFilter, isCalendarDate, scaleWeekday, normalizeScaleTime, isValidScaleTime } from '../../../../functions/_school-schedule';
-import { syncRollingRotationSchedule, syncAllSchoolsRotationSchedules, findCrossSchoolWeeklyRepeats, filterUpcomingRotationNext7Days, findEligibleExaminersForSchool, isExaminerEligibleForSchool, isExaminerBlockedOnDateTime, isSystemDateBlockedForRotation, isTimeWithinWindow, formatRotationDateBR, resolveExaminerAvailableTimeForSelectedDate, resolveCityIdByName, buildExaminerUpcomingSchedules, formatExaminerUpcomingSchedulesWhatsApp, filterUpcomingExaminerRotationDates, updateExaminerAvailableDateSlot, removeExaminerAvailableDateSlot, findSchoolsSchedulingExaminerRotationSlot, getExaminerAvailableSlotStatus, ExaminerScheduleSlotLike, ExaminerExamRequestLike, ExaminerCnhScheduleLike } from '../../../../functions/_school-rotation';
+import { syncRollingRotationSchedule, syncAllSchoolsRotationSchedules, findCrossSchoolWeeklyRepeats, addCalendarDays, resolveRotationHorizonDays, filterUpcomingRotationNext7Days, findEligibleExaminersForSchool, isExaminerEligibleForSchool, isExaminerBlockedOnDateTime, isSystemDateBlockedForRotation, isTimeWithinWindow, formatRotationDateBR, resolveExaminerAvailableTimeForSelectedDate, resolveCityIdByName, buildExaminerUpcomingSchedules, formatExaminerUpcomingSchedulesWhatsApp, filterUpcomingExaminerRotationDates, updateExaminerAvailableDateSlot, removeExaminerAvailableDateSlot, findSchoolsSchedulingExaminerRotationSlot, getExaminerAvailableSlotStatus, ExaminerScheduleSlotLike, ExaminerExamRequestLike, ExaminerCnhScheduleLike } from '../../../../functions/_school-rotation';
 import { YARD_TYPES, YARD_TYPE_LABEL, effectiveYards } from '../../../../functions/_school-yards';
 import { Plus, Edit2, Trash2, Search, Building2, Users, GraduationCap, Save, Lock, Car, User as UserIcon, Bike, CheckCircle2, XCircle, MapPin, X, Pencil, Copy, Check, RefreshCw, AlertTriangle, Calendar } from 'lucide-react';
 import { AlertModal, ConfirmModal } from '../components/CustomModals';
@@ -680,8 +680,13 @@ const SchoolsManager: React.FC<{ user: User }> = ({ user }) => {
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [editing, setEditing] = useState<DrivingSchool | null>(null);
   const [modalTab, setModalTab] = useState<'MAIN' | 'SERVICES' | 'YARDS' | 'RODIZIOS' | 'SCHEDULE_MAIN' | 'SCHEDULE_PROV'>('MAIN');
-  const [copiedMain, setCopiedMain] = useState(false);
   const [copiedProv, setCopiedProv] = useState(false);
+  const [alterModalOpen, setAlterModalOpen] = useState(false);
+  const [alterDraft, setAlterDraft] = useState<{ frequency: SchoolSchedule['frequency']; days: string[]; slots: { time: string; examiner: string; day?: string }[] }>({ frequency: '1_WEEK', days: [], slots: [] });
+  const [alterAutoescolaDate, setAlterAutoescolaDate] = useState('');
+  const [alterEscalaDate, setAlterEscalaDate] = useState('');
+  const [alterCopied, setAlterCopied] = useState(false);
+  const [alterSaved, setAlterSaved] = useState(false);
   const [provMotivoModalOpen, setProvMotivoModalOpen] = useState(false);
   const [provMotivo, setProvMotivo] = useState('');
   const [today, setToday] = useState(() => businessDate());
@@ -1265,8 +1270,140 @@ const SchoolsManager: React.FC<{ user: User }> = ({ user }) => {
       }
     };
 
-    // ── Copiar Escala Principal ──────────────────────────────────────────
-    const handleCopyMainSchedule = () => {
+    // ── Programar Alteração da Escala Principal ──────────────────────────
+    const alterFreqLabel = (f: SchoolSchedule['frequency']) =>
+      ({ '1_WEEK': '1 vez na semana', '2_WEEK': '2 vezes na semana', '3_WEEK': '3 vezes na semana', '2_DAY': '2 vezes no dia', '15_DAYS': 'A cada 15 dias' } as Record<string, string>)[f] ?? f;
+
+    const formatAlterDateBR = (d: string) => {
+      if (!d) return '—';
+      const [y, m, day] = d.split('-');
+      return `${day}/${m}/${y}`;
+    };
+
+    const openAlterModal = () => {
+      const current = formData.mainSchedule;
+      if (!current) return;
+      const saved = current.scheduledChange;
+      setAlterDraft({
+        frequency: saved?.frequency ?? current.frequency,
+        days: saved ? [...(saved.days || [])] : [...(current.days || [])],
+        slots: saved
+          ? (saved.slots || []).map(s => ({ time: s.time, examiner: s.examiner, day: s.day }))
+          : (current.slots || []).map(s => ({ time: s.time, examiner: s.examiner, day: s.day })),
+      });
+      setAlterAutoescolaDate(saved?.autoescolaDate ?? '');
+      setAlterEscalaDate(saved?.escalaDate ?? '');
+      setAlterCopied(false);
+      setAlterSaved(false);
+      setAlterModalOpen(true);
+    };
+
+    const handleSaveAlterSchedule = async () => {
+      const current = formData.mainSchedule;
+      if (!current) return;
+      if (!alterAutoescolaDate || !alterEscalaDate) return;
+      const newMain = {
+        ...current,
+        scheduledChange: {
+          frequency: alterDraft.frequency,
+          days: [...alterDraft.days],
+          slots: alterDraft.slots.map(s => ({ time: s.time, examiner: s.examiner, day: s.day })),
+          autoescolaDate: alterAutoescolaDate,
+          escalaDate: alterEscalaDate,
+        },
+      };
+      setFormData({ ...formData, mainSchedule: newMain });
+      // Persiste imediatamente (autoescola existente) para a programação
+      // não sumir ao atualizar a página.
+      if (editing) {
+        try {
+          await api.updateSchool(editing.id, { mainSchedule: newMain });
+          await fetch();
+        } catch (err: any) {
+          setSchoolSaveError(err.message || 'Não foi possível salvar a programação.');
+          return; // mantém o modal aberto para tentar de novo
+        }
+      }
+      setAlterSaved(true);
+      setAlterModalOpen(false);
+    };
+
+    const changeAlterFreq = (freq: SchoolSchedule['frequency']) => {
+      let days = [...alterDraft.days];
+      let slots = [...alterDraft.slots];
+      if (freq === '1_WEEK' || freq === '2_DAY' || freq === '15_DAYS') {
+        if (days.length > 1) days = days.length > 0 ? [days[0]] : [];
+      } else if (freq === '2_WEEK') {
+        if (days.length > 2) days = days.slice(0, 2);
+      } else if (freq === '3_WEEK') {
+        if (days.length > 3) days = days.slice(0, 3);
+      }
+      if (freq === '2_DAY' || freq === '2_WEEK') {
+        if (slots.length > 2) slots = slots.slice(0, 2);
+      } else if (freq === '3_WEEK') {
+        if (slots.length > 3) slots = slots.slice(0, 3);
+      } else if (freq === '1_WEEK' || freq === '15_DAYS') {
+        if (slots.length > 1) slots = slots.slice(0, 1);
+      }
+      if (freq !== '2_WEEK' && freq !== '3_WEEK') {
+        slots = slots.map(s => ({ ...s, day: '' }));
+      }
+      setAlterDraft({ ...alterDraft, frequency: freq, days, slots });
+    };
+
+    const toggleAlterDay = (day: string) => {
+      const current = alterDraft.days || [];
+      const isSelected = current.includes(day);
+      let next: string[];
+      if (isSelected) {
+        next = current.filter(d => d !== day);
+      } else if ((alterDraft.frequency === '1_WEEK' || alterDraft.frequency === '2_DAY' || alterDraft.frequency === '15_DAYS') && current.length >= 1) {
+        next = [day];
+      } else if (alterDraft.frequency === '2_WEEK' && current.length >= 2) {
+        next = [current[1], day];
+      } else if (alterDraft.frequency === '3_WEEK' && current.length >= 3) {
+        next = [current[1], current[2], day];
+      } else {
+        next = [...current, day];
+      }
+      setAlterDraft({ ...alterDraft, days: next });
+    };
+
+    const addAlterSlot = () => {
+      if (alterDraft.frequency === '2_DAY' && alterDraft.slots.length >= 2) {
+        alert('Frequência "2 vezes no dia" permite apenas 2 horários.');
+        return;
+      }
+      if (alterDraft.frequency === '2_WEEK' && alterDraft.slots.length >= 2) {
+        alert('Frequência "2 vezes na semana" permite apenas 2 horários.');
+        return;
+      }
+      if (alterDraft.frequency === '3_WEEK' && alterDraft.slots.length >= 3) {
+        alert('Frequência "3 vezes na semana" permite apenas 3 horários.');
+        return;
+      }
+      if ((alterDraft.frequency === '1_WEEK' || alterDraft.frequency === '15_DAYS') && alterDraft.slots.length >= 1) {
+        const labels: Record<string, string> = {
+          '1_WEEK': '1 vez na semana',
+          '15_DAYS': 'A cada 15 dias'
+        };
+        alert(`Frequência "${labels[alterDraft.frequency]}" permite apenas 1 horário.`);
+        return;
+      }
+      setAlterDraft({ ...alterDraft, slots: [...alterDraft.slots, { time: '', examiner: '', day: '' }] });
+    };
+
+    const removeAlterSlot = (index: number) => {
+      setAlterDraft({ ...alterDraft, slots: alterDraft.slots.filter((_, i) => i !== index) });
+    };
+
+    const updateAlterSlot = (index: number, field: 'time' | 'examiner' | 'day', value: string) => {
+      const newSlots = [...alterDraft.slots];
+      newSlots[index] = { ...newSlots[index], [field]: value };
+      setAlterDraft({ ...alterDraft, slots: newSlots });
+    };
+
+    const handleCopyAlterSchedule = () => {
       const schoolName = (formData as any).name || '';
       const freqMap: Record<string, string> = {
         '1_WEEK': '1 vez na semana',
@@ -1279,15 +1416,15 @@ const SchoolsManager: React.FC<{ user: User }> = ({ user }) => {
         SEG: 'Segunda-feira', TER: 'Terça-feira', QUA: 'Quarta-feira',
         QUI: 'Quinta-feira', SEX: 'Sexta-feira',
       };
-      const freqLabel = freqMap[schedule.frequency] ?? schedule.frequency;
+      const freqLabel = freqMap[alterDraft.frequency] ?? alterDraft.frequency;
 
       // Monta "Dias da Semana" — associa cada slot ao dia (para 2_WEEK/3_WEEK) ou usa days[0]
-      const slotLines = schedule.slots.map(slot => {
+      const slotLines = alterDraft.slots.map(slot => {
         const ex = examiners.find(e => e.id === slot.examiner || e.name === slot.examiner);
         const exName = ex?.name ?? slot.examiner ?? '—';
         const slotsA = ex?.defaultMaxSlotsA != null ? ex.defaultMaxSlotsA : '—';
         const slotsB = ex?.defaultMaxSlotsB != null ? ex.defaultMaxSlotsB : '—';
-        const dayKey = slot.day || schedule.days[0] || '';
+        const dayKey = slot.day || alterDraft.days[0] || '';
         return { dayKey, time: slot.time || '—', exName, slotsA, slotsB };
       });
 
@@ -1302,6 +1439,12 @@ const SchoolsManager: React.FC<{ user: User }> = ({ user }) => {
         return `${dayFull} - ${s.time}`;
       }).join(', ');
 
+      const formatDateBR = (d: string) => {
+        if (!d) return '';
+        const [y, m, day] = d.split('-');
+        return `${day}/${m}/${y}`;
+      };
+
       const lines = [
         '*ALTERAÇÃO DA ESCALA FIXA DA PROVA PRÁTICA*',
         '',
@@ -1313,16 +1456,193 @@ const SchoolsManager: React.FC<{ user: User }> = ({ user }) => {
         '',
         `Dias da Semana: *${daysText}*`,
         '',
+        `Data inicio: *${formatDateBR(alterAutoescolaDate)}*`,
+        '',
         'Atenciosamente: *Supervisão da CNH*',
       ];
       navigator.clipboard.writeText(lines.join('\n')).then(() => {
-        setCopiedMain(true);
-        setTimeout(() => setCopiedMain(false), 2000);
+        setAlterCopied(true);
+        setTimeout(() => setAlterCopied(false), 2000);
       });
     };
 
     return (
       <div className="space-y-4">
+        {/* Modal: programar alteração da escala principal */}
+        {type === 'main' && alterModalOpen && (
+          <div className="fixed inset-0 bg-black/50 z-[200] flex items-center justify-center p-4" onClick={() => setAlterModalOpen(false)}>
+            <div className="bg-white rounded-xl shadow-xl w-full max-w-2xl p-6 space-y-4" onClick={e => e.stopPropagation()}>
+              <div className="flex justify-between items-center">
+                <h3 className="font-bold text-base text-gray-900">Programar Alteração da Escala</h3>
+                <button type="button" onClick={() => setAlterModalOpen(false)} className="text-gray-400 hover:text-gray-600 p-1 rounded">
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+              <p className="text-sm text-gray-500">
+                Configure a nova escala e as datas de início. Em seguida, copie a mensagem para enviar aos examinadores.
+              </p>
+
+              <div>
+                <label className="block text-sm font-medium mb-1">Frequência</label>
+                <select
+                  className="w-full border rounded p-2 bg-white text-gray-900"
+                  value={alterDraft.frequency}
+                  onChange={e => changeAlterFreq(e.target.value as SchoolSchedule['frequency'])}
+                >
+                  <option value="1_WEEK">1 vez na semana</option>
+                  <option value="2_WEEK">2 vezes na semana</option>
+                  <option value="3_WEEK">3 vezes na semana</option>
+                  <option value="2_DAY">2 vezes no dia</option>
+                  <option value="15_DAYS">A cada 15 dias</option>
+                </select>
+              </div>
+
+              <div>
+                <label className="block text-sm font-medium mb-1">Dias da Semana</label>
+                <div className="flex flex-wrap gap-2">
+                  {['SEG', 'TER', 'QUA', 'QUI', 'SEX'].map(day => (
+                    <button
+                      key={day}
+                      type="button"
+                      onClick={() => toggleAlterDay(day)}
+                      className={`px-3 py-1 rounded text-xs font-bold border ${
+                        alterDraft.days?.includes(day)
+                          ? 'bg-blue-600 text-white border-blue-600'
+                          : 'bg-white text-gray-600 border-gray-300'
+                      }`}
+                    >
+                      {day}
+                    </button>
+                  ))}
+                </div>
+                <p className="text-[10px] text-gray-400 mt-1">
+                  {(alterDraft.frequency === '1_WEEK' || alterDraft.frequency === '2_DAY' || alterDraft.frequency === '15_DAYS') && 'Selecione apenas 1 dia.'}
+                  {alterDraft.frequency === '2_WEEK' && 'Selecione apenas 2 dias.'}
+                  {alterDraft.frequency === '3_WEEK' && 'Selecione apenas 3 dias.'}
+                </p>
+              </div>
+
+              <div className="space-y-2">
+                <div className="flex justify-between items-center">
+                  <label className="block text-sm font-medium">Horários e Examinadores</label>
+                  <button
+                    type="button"
+                    onClick={addAlterSlot}
+                    className="text-xs bg-blue-50 text-blue-600 px-2 py-1 rounded border border-blue-200 hover:bg-blue-100"
+                  >
+                    + Adicionar Horário
+                  </button>
+                </div>
+                {alterDraft.slots.map((slot, idx) => (
+                  <div key={idx} className="flex gap-2 items-center bg-gray-50 p-2 rounded border border-gray-200">
+                    {(alterDraft.frequency === '2_WEEK' || alterDraft.frequency === '3_WEEK') && (
+                      <select
+                        className="border rounded p-1 text-sm bg-white"
+                        value={slot.day || ''}
+                        onChange={e => updateAlterSlot(idx, 'day', e.target.value)}
+                      >
+                        <option value="">Dia</option>
+                        {alterDraft.days.map(d => (
+                          <option key={d} value={d}>{d}</option>
+                        ))}
+                      </select>
+                    )}
+                    <input
+                      type="time"
+                      className="border rounded p-1 text-sm bg-white"
+                      value={slot.time}
+                      onChange={e => updateAlterSlot(idx, 'time', e.target.value)}
+                    />
+                    <select
+                      className="flex-1 border rounded p-1 text-sm bg-white"
+                      value={examiners.find(e => e.id === slot.examiner || e.name === slot.examiner)?.id || ''}
+                      onChange={e => updateAlterSlot(idx, 'examiner', e.target.value)}
+                    >
+                      <option value="">Selecione o Examinador</option>
+                      {examiners.map(ex => (
+                        <option key={ex.id} value={ex.id}>{ex.name}</option>
+                      ))}
+                    </select>
+                    <button
+                      type="button"
+                      onClick={() => removeAlterSlot(idx)}
+                      className="text-red-500 hover:text-red-700"
+                    >
+                      <Trash2 className="h-4 w-4" />
+                    </button>
+                  </div>
+                ))}
+                {alterDraft.slots.length === 0 && (
+                  <p className="text-xs text-gray-500 italic">Nenhum horário configurado.</p>
+                )}
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div>
+                  <label className="block text-sm font-medium mb-1">Data inicio (Autoescola)</label>
+                  <input
+                    type="date"
+                    className="w-full border rounded p-2 bg-white text-gray-900"
+                    value={alterAutoescolaDate}
+                    onChange={e => setAlterAutoescolaDate(e.target.value)}
+                  />
+                  <p className="text-xs text-gray-500 mt-1">Data da primeira prova já com a escala alterada.</p>
+                </div>
+                <div>
+                  <label className="block text-sm font-medium mb-1">Data inicio (Escala)</label>
+                  <input
+                    type="date"
+                    className="w-full border rounded p-2 bg-white text-gray-900"
+                    value={alterEscalaDate}
+                    onChange={e => setAlterEscalaDate(e.target.value)}
+                  />
+                  <p className="text-xs text-gray-500 mt-1">Data em que a escala mudará automaticamente para a nova escala.</p>
+                </div>
+              </div>
+
+              {alterSaved && (
+                <p className="text-xs font-medium text-green-600">
+                  Programação salva. Clique em Salvar no rodapé do formulário para aplicar à autoescola.
+                </p>
+              )}
+              <div className="flex justify-end gap-3 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setAlterModalOpen(false)}
+                  className="px-4 py-2 border border-gray-200 rounded-lg text-sm font-bold text-gray-600 hover:bg-gray-50"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="button"
+                  disabled={!alterAutoescolaDate || !alterEscalaDate}
+                  onClick={handleCopyAlterSchedule}
+                  className={`flex items-center gap-2 px-4 py-2 rounded-lg text-sm font-bold transition-colors ${
+                    alterCopied
+                      ? 'bg-green-100 text-green-700 border border-green-300'
+                      : 'bg-blue-600 text-white hover:bg-blue-700 disabled:opacity-40 disabled:cursor-not-allowed'
+                  }`}
+                >
+                  {alterCopied ? <Check className="h-4 w-4" /> : <Copy className="h-4 w-4" />}
+                  {alterCopied ? 'Copiado!' : 'Copiar a Escala'}
+                </button>
+                <button
+                  type="button"
+                  disabled={!alterAutoescolaDate || !alterEscalaDate}
+                  onClick={handleSaveAlterSchedule}
+                  className={`flex items-center gap-2 px-4 py-2 rounded-lg text-sm font-bold transition-colors ${
+                    alterSaved
+                      ? 'bg-green-100 text-green-700 border border-green-300'
+                      : 'bg-gray-700 text-white hover:bg-gray-800 disabled:opacity-40 disabled:cursor-not-allowed'
+                  }`}
+                >
+                  {alterSaved ? <Check className="h-4 w-4" /> : <Save className="h-4 w-4" />}
+                  {alterSaved ? 'Salvo!' : 'Salvar Programação'}
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
         {type === 'main' && formData.examRotation && schedule.rotationConfig && (
           <div className="rounded border border-blue-200 bg-blue-50 p-3 text-xs text-blue-800 flex items-start gap-2">
             <Calendar className="h-4 w-4 text-blue-600 shrink-0 mt-0.5" />
@@ -1331,7 +1651,7 @@ const SchoolsManager: React.FC<{ user: User }> = ({ user }) => {
               <p className="mt-0.5">
                 Dias: <strong>{schedule.rotationConfig.days.join(', ')}</strong> · Faixa de horários:{' '}
                 <strong>{schedule.rotationConfig.startTime} - {schedule.rotationConfig.endTime}</strong> ·{' '}
-                {(schedule.rotationEntries ?? []).filter(e => e.date >= today).length} datas nos próximos 30 dias.
+                {(schedule.rotationEntries ?? []).filter(e => e.date >= today).length} datas no cronograma (até {formatRotationDateBR(addCalendarDays(today, resolveRotationHorizonDays(today)))}, exceto o recesso de 19/12/2026 a 03/01/2027).
               </p>
             </div>
           </div>
@@ -1345,16 +1665,12 @@ const SchoolsManager: React.FC<{ user: User }> = ({ user }) => {
             {type === 'main' && (
               <button
                 type="button"
-                onClick={handleCopyMainSchedule}
-                className={`flex items-center gap-1.5 px-3 py-2 rounded text-xs font-bold border transition-colors ${
-                  copiedMain
-                    ? 'bg-green-100 text-green-700 border-green-300'
-                    : 'bg-white text-gray-600 border-gray-300 hover:bg-gray-100'
-                }`}
-                title="Copiar escala para WhatsApp"
+                onClick={openAlterModal}
+                className="flex items-center gap-1.5 px-3 py-2 rounded text-xs font-bold border bg-white text-gray-600 border-gray-300 hover:bg-gray-100 transition-colors"
+                title="Programar alteração da escala principal"
               >
-                {copiedMain ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
-                {copiedMain ? 'Copiado!' : 'Copiar Escala'}
+                <Calendar className="h-3.5 w-3.5" />
+                Programar Alteração
               </button>
             )}
             <button
@@ -1370,6 +1686,32 @@ const SchoolsManager: React.FC<{ user: User }> = ({ user }) => {
             </button>
           </div>
         </div>
+
+        {type === 'main' && schedule.scheduledChange && (
+          <div className="rounded border border-green-200 bg-green-50 p-3 text-xs text-green-800 flex items-start gap-2">
+            <Calendar className="h-4 w-4 text-green-600 shrink-0 mt-0.5" />
+            <div className="flex-1">
+              <p className="font-semibold">Alteração programada</p>
+              <p className="mt-0.5">
+                Frequência: <strong>{alterFreqLabel(schedule.scheduledChange.frequency)}</strong> · Dias:{' '}
+                <strong>{schedule.scheduledChange.days.join(', ')}</strong> · Data inicio (Autoescola):{' '}
+                <strong>{formatAlterDateBR(schedule.scheduledChange.autoescolaDate)}</strong> · Data inicio (Escala):{' '}
+                <strong>{formatAlterDateBR(schedule.scheduledChange.escalaDate)}</strong>
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                const newMain = { ...schedule };
+                delete newMain.scheduledChange;
+                setFormData({ ...formData, mainSchedule: newMain });
+              }}
+              className="flex items-center gap-1 px-2 py-1 rounded text-xs font-bold border border-green-300 bg-white text-green-700 hover:bg-green-100"
+            >
+              <Trash2 className="h-3 w-3" /> Remover
+            </button>
+          </div>
+        )}
 
         {type === 'main' && (
           <div className="space-y-2 rounded border border-amber-200 bg-amber-50 p-3">
@@ -2557,7 +2899,7 @@ const SchoolsManager: React.FC<{ user: User }> = ({ user }) => {
                               <span className="text-sm font-semibold text-gray-900">Rodízio de Provas</span>
                             </label>
                             <p className="text-xs text-gray-500 mt-1 ml-7">
-                              Ao selecionar, configura os dias e faixa de horários, ativa esta escala como Escala Principal (desativando as demais) e gera o cronograma automático para os próximos 30 dias.
+                              Ao selecionar, configura os dias e faixa de horários, ativa esta escala como Escala Principal (desativando as demais) e gera o cronograma automático até 29/01/2027 (depois volta a 30 dias), sem escalas no recesso de 19/12/2026 a 03/01/2027.
                             </p>
                           </div>
 
@@ -2612,10 +2954,10 @@ const SchoolsManager: React.FC<{ user: User }> = ({ user }) => {
                             <div>
                               <h4 className="text-sm font-bold text-gray-800 flex items-center gap-2">
                                 <Calendar className="h-4 w-4 text-blue-600" />
-                                Cronograma dos Próximos 30 Dias ({visibleEntries.length})
+                                Cronograma ({visibleEntries.length})
                               </h4>
                               <p className="text-xs text-gray-500">
-                                Atualização contínua: datas passadas são removidas e novas datas futuras são incluídas até completar 30 dias à frente. Você pode editar ou excluir qualquer linha.
+                                Atualização contínua: datas passadas são removidas e novas datas futuras são incluídas até {formatRotationDateBR(addCalendarDays(today, resolveRotationHorizonDays(today)))} (sem escalas no recesso de 19/12/2026 a 03/01/2027). Você pode editar ou excluir qualquer linha.
                               </p>
                             </div>
                             <button
@@ -2748,11 +3090,6 @@ const SchoolsManager: React.FC<{ user: User }> = ({ user }) => {
                                       >
                                         <option value="">Selecione...</option>
                                         {examiners
-                                          .filter(ex => isExaminerEligibleForSchool(
-                                            ex,
-                                            { id: formData.id ?? editing?.id ?? null, city: formData.city ?? null },
-                                            cities,
-                                          ))
                                           .map(ex => {
                                             const candidateTime = resolveExaminerAvailableTimeForSelectedDate({
                                               examiner: ex,
@@ -3020,8 +3357,8 @@ const ExaminersManager: React.FC<{ user: User }> = ({ user }) => {
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [editing, setEditing] = useState<Examiner | null>(null);
   const [modalTab, setModalTab] = useState<'DADOS' | 'RODIZIO' | 'BLOQUEIOS' | 'ESCALAS'>('DADOS');
-  type ExaminerForm = { name: string; registrationNumber: string; categories: string[]; defaultMaxSlotsA: string; defaultMaxSlotsB: string; defaultMaxSlotsMudanca: string; examRotation: boolean; rotationAvailability: ExaminerRotationAvailability | null };
-  const [formData, setFormData] = useState<ExaminerForm>({ name: '', registrationNumber: '', categories: [], defaultMaxSlotsA: '', defaultMaxSlotsB: '', defaultMaxSlotsMudanca: '', examRotation: false, rotationAvailability: null });
+  type ExaminerForm = { name: string; registrationNumber: string; email: string; categories: string[]; defaultMaxSlotsA: string; defaultMaxSlotsB: string; defaultMaxSlotsMudanca: string; examRotation: boolean; rotationAvailability: ExaminerRotationAvailability | null };
+  const [formData, setFormData] = useState<ExaminerForm>({ name: '', registrationNumber: '', email: '', categories: [], defaultMaxSlotsA: '', defaultMaxSlotsB: '', defaultMaxSlotsMudanca: '', examRotation: false, rotationAvailability: null });
   const availableDatesDirtyRef = React.useRef(false);
   const editingAvailableSlotIdRef = React.useRef<string | null>(null);
   const [editingAvailableSlotId, setEditingAvailableSlotId] = useState<string | null>(null);
@@ -3160,11 +3497,19 @@ const ExaminersManager: React.FC<{ user: User }> = ({ user }) => {
         channel.onmessage = () => onSchedulesChanged();
       }
     } catch {}
+    // Atualização imediata quando a autoescola salva Escala Rodízio, Principal ou Provisória
+    let eventSource: EventSource | null = null;
+    try {
+      eventSource = new EventSource('/api/events');
+      eventSource.addEventListener('schedules_updated', () => onSchedulesChanged());
+      eventSource.addEventListener('requests_updated', () => onSchedulesChanged());
+    } catch {}
     return () => {
       window.removeEventListener('focus', onSchedulesChanged);
       window.removeEventListener(PRATICOSYS_SCHEDULES_CHANGED_EVENT, onSchedulesChanged);
       document.removeEventListener('visibilitychange', onVisibility);
       channel?.close();
+      eventSource?.close();
     };
   }, []);
 
@@ -3172,9 +3517,12 @@ const ExaminersManager: React.FC<{ user: User }> = ({ user }) => {
     if (!isModalOpen) return;
     void refreshExaminerAndSchedules(true);
     if (modalTab !== 'ESCALAS' && modalTab !== 'RODIZIO') return;
-    const interval = window.setInterval(() => {
-      void refreshExaminerAndSchedules(true);
-    }, 4000);
+    // 20s (era 4s) e pausado com a aba em segundo plano: menos requisições
+    // pesadas em paralelo enquanto o modal está aberto.
+    const REFRESH_MS = 20000;
+    let interval = window.setInterval(() => {
+      if (document.visibilityState === 'visible') void refreshExaminerAndSchedules(true);
+    }, REFRESH_MS);
     return () => window.clearInterval(interval);
   }, [isModalOpen, modalTab]);
 
@@ -3205,6 +3553,7 @@ const ExaminersManager: React.FC<{ user: User }> = ({ user }) => {
     setFormData(ex ? {
       name: ex.name,
       registrationNumber: ex.registrationNumber,
+      email: ex.email ?? '',
       categories: ex.categories || [],
       defaultMaxSlotsA: ex.defaultMaxSlotsA != null ? String(ex.defaultMaxSlotsA) : '',
       defaultMaxSlotsB: ex.defaultMaxSlotsB != null ? String(ex.defaultMaxSlotsB) : '',
@@ -3217,7 +3566,7 @@ const ExaminersManager: React.FC<{ user: User }> = ({ user }) => {
             availableDates: filterUpcomingExaminerRotationDates(ex.rotationAvailability.availableDates, businessDate()),
           }
         : null,
-    } : { name: '', registrationNumber: '', categories: [], defaultMaxSlotsA: '', defaultMaxSlotsB: '', defaultMaxSlotsMudanca: '', examRotation: false, rotationAvailability: { schoolIds: [], availableDates: [] } });
+    } : { name: '', registrationNumber: '', email: '', categories: [], defaultMaxSlotsA: '', defaultMaxSlotsB: '', defaultMaxSlotsMudanca: '', examRotation: false, rotationAvailability: { schoolIds: [], availableDates: [] } });
     setBlockedPeriods(ex?.blockedPeriods ? [...ex.blockedPeriods] : []);
     setNewPeriod({ startDate: '', endDate: '', description: '', period: 'ALL_DAY' });
     setEditingPeriodId(null);
@@ -3240,7 +3589,7 @@ const ExaminersManager: React.FC<{ user: User }> = ({ user }) => {
       blockedDates,
       systemSettings,
       today,
-      horizonDays: 30,
+      horizonDays: 60,
     });
   }, [editing, formData.name, formData.examRotation, blockedPeriods, schools, scheduleSlots, requests, cnhSchedules, blockedDates, systemSettings, today]);
 
@@ -3320,6 +3669,42 @@ const ExaminersManager: React.FC<{ user: User }> = ({ user }) => {
     }
   };
 
+  /**
+   * Persiste na hora as datas/horários do rodízio (edição/exclusão feitas pelo admin).
+   * Sem isso a ação ficava só no estado local e dependia do "Salvar" do rodapé.
+   */
+  const persistRotationAvailability = async (availableDates: ExaminerRotationDateSlot[]) => {
+    if (!editing) return;
+    const currentToday = businessDate();
+    const cleaned = filterUpcomingExaminerRotationDates(availableDates, currentToday);
+    try {
+      const updated = await api.updateExaminer(editing.id, {
+        rotationAvailability: {
+          schoolIds: [...(formData.rotationAvailability?.schoolIds ?? [])],
+          cityIds: [...(formData.rotationAvailability?.cityIds ?? [])],
+          availableDates: cleaned,
+        },
+      });
+      const savedDates = filterUpcomingExaminerRotationDates(
+        updated?.rotationAvailability?.availableDates ?? cleaned,
+        currentToday,
+      );
+      setFormData(prev => ({
+        ...prev,
+        rotationAvailability: {
+          ...(prev.rotationAvailability ?? {}),
+          schoolIds: [...(prev.rotationAvailability?.schoolIds ?? [])],
+          availableDates: savedDates,
+        },
+      }));
+      setEditing(prev => (prev ? { ...prev, ...updated } : prev));
+      availableDatesDirtyRef.current = false;
+      setAvailableSlotEditError(null);
+    } catch (err: any) {
+      setAvailableSlotEditError(err?.message || 'Não foi possível salvar as datas e horários do rodízio.');
+    }
+  };
+
   const handleStartEditAvailableSlot = (slot: ExaminerRotationDateSlot) => {
     editingAvailableSlotIdRef.current = slot.id;
     setEditingAvailableSlotId(slot.id);
@@ -3359,6 +3744,7 @@ const ExaminersManager: React.FC<{ user: User }> = ({ user }) => {
         availableDates: res.availableDates,
       },
     }));
+    void persistRotationAvailability(res.availableDates);
     editingAvailableSlotIdRef.current = null;
     setEditingAvailableSlotId(null);
     setEditAvailableSlotDraft({ date: '', time: '' });
@@ -3382,6 +3768,7 @@ const ExaminersManager: React.FC<{ user: User }> = ({ user }) => {
         availableDates: nextDates,
       },
     }));
+    void persistRotationAvailability(nextDates);
     if (editingAvailableSlotId === slotId) {
       editingAvailableSlotIdRef.current = null;
       setEditingAvailableSlotId(null);
@@ -3423,10 +3810,11 @@ const ExaminersManager: React.FC<{ user: User }> = ({ user }) => {
       rotationAvailability: formData.rotationAvailability
         ? {
             schoolIds: [...(formData.rotationAvailability.schoolIds ?? [])],
+            cityIds: [...(formData.rotationAvailability.cityIds ?? [])],
             availableDates: cleanedAvailableDates,
           }
         : formData.examRotation
-          ? { schoolIds: [], availableDates: cleanedAvailableDates }
+          ? { schoolIds: [], cityIds: [], availableDates: cleanedAvailableDates }
           : null,
       defaultMaxSlotsA: formData.defaultMaxSlotsA !== '' ? Number(formData.defaultMaxSlotsA) : null,
       defaultMaxSlotsB: formData.defaultMaxSlotsB !== '' ? Number(formData.defaultMaxSlotsB) : null,
@@ -3784,20 +4172,32 @@ const ExaminersManager: React.FC<{ user: User }> = ({ user }) => {
                 {/* ── TAB: DADOS GERAIS ── */}
                 {modalTab === 'DADOS' && (
                   <div className="space-y-4">
-                    <div>
-                      <label className="block text-sm font-medium">Nome <span className="text-red-500">*</span></label>
-                      <input
-                        required
-                        className="w-full border rounded p-2 bg-white text-gray-900"
-                        value={formData.name}
-                        onChange={handleNameChange}
-                        placeholder="APENAS LETRAS MAIÚSCULAS"
-                      />
-                      <p className="text-xs text-gray-500">Apenas letras, sem acentos, maiúsculo.</p>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <div>
+                        <label className="block text-sm font-medium">Nome <span className="text-red-500">*</span></label>
+                        <input
+                          required
+                          className="w-full border rounded p-2 bg-white text-gray-900"
+                          value={formData.name}
+                          onChange={handleNameChange}
+                          placeholder="APENAS LETRAS MAIÚSCULAS"
+                        />
+                        <p className="text-xs text-gray-500">Apenas letras, sem acentos, maiúsculo.</p>
+                      </div>
+                      <div>
+                        <label className="block text-sm font-medium">Matrícula <span className="text-red-500">*</span></label>
+                        <input required className="w-full border rounded p-2 bg-white text-gray-900" value={formData.registrationNumber} onChange={e => setFormData({...formData, registrationNumber: e.target.value})} />
+                      </div>
                     </div>
                     <div>
-                      <label className="block text-sm font-medium">Matrícula <span className="text-red-500">*</span></label>
-                      <input required className="w-full border rounded p-2 bg-white text-gray-900" value={formData.registrationNumber} onChange={e => setFormData({...formData, registrationNumber: e.target.value})} />
+                      <label className="block text-sm font-medium">E-mail</label>
+                      <input
+                        type="email"
+                        className="w-full border rounded p-2 bg-white text-gray-900"
+                        placeholder="examinador@exemplo.com"
+                        value={formData.email}
+                        onChange={e => setFormData({...formData, email: e.target.value})}
+                      />
                     </div>
                     <div className="space-y-2">
                       <label className="block text-sm font-medium">Categoria</label>
@@ -4317,7 +4717,7 @@ const ExaminersManager: React.FC<{ user: User }> = ({ user }) => {
                   <div className="space-y-4">
                     <div className="flex flex-wrap items-center justify-between gap-2 bg-blue-50 border border-blue-200 rounded-lg px-4 py-3">
                       <div>
-                        <p className="text-sm font-semibold text-blue-900">Escalas dos próximos 30 dias</p>
+                        <p className="text-sm font-semibold text-blue-900">Escalas dos próximos 60 dias</p>
                         <p className="text-xs text-blue-700">Datas anteriores à data atual são removidas automaticamente da lista.</p>
                       </div>
                       <div className="flex items-center gap-2">
@@ -4329,7 +4729,7 @@ const ExaminersManager: React.FC<{ user: User }> = ({ user }) => {
                             type="button"
                             onClick={handleCopyUpcomingSchedules}
                             disabled={upcomingSchedules.length === 0}
-                            title="Copiar escala dos próximos 30 dias para WhatsApp"
+                            title="Copiar escala dos próximos 60 dias para WhatsApp"
                             className={`flex items-center gap-1.5 px-3 py-1.5 rounded text-xs font-bold border transition-colors whitespace-nowrap ${
                               upcomingSchedules.length === 0
                                 ? 'bg-gray-100 text-gray-400 border-gray-200 cursor-not-allowed'
@@ -4347,13 +4747,13 @@ const ExaminersManager: React.FC<{ user: User }> = ({ user }) => {
 
                     {!editing ? (
                       <p className="text-sm text-gray-500 text-center py-6">
-                        Salve o examinador para visualizar as escalas dos próximos 30 dias.
+                        Salve o examinador para visualizar as escalas dos próximos 60 dias.
                       </p>
                     ) : schedulesLoading && upcomingSchedules.length === 0 ? (
                       <p className="text-sm text-gray-500 text-center py-6">Carregando escalas...</p>
                     ) : upcomingSchedules.length === 0 ? (
                       <p className="text-sm text-gray-500 text-center py-6">
-                        Nenhuma escala encontrada nos próximos 30 dias.
+                        Nenhuma escala encontrada nos próximos 60 dias.
                       </p>
                     ) : (
                       <div className="border rounded-lg overflow-hidden">

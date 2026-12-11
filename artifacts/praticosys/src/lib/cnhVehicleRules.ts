@@ -89,16 +89,20 @@ export function checkSelectedVehicleAccreditation({
   };
 }
 
-export function isSavedManualPlate({
+/**
+ * Detecta se a placa gravada foi digitada manualmente (checkbox "Inserir placa
+ * manualmente"). A marcação do checkbox é apenas de UI e não é persistida, por
+ * isso, ao reabrir um candidato para edição, consideramos manual a placa que não
+ * corresponde a nenhum veículo do tipo da categoria cadastrado no instrutor.
+ */
+export function isManualPlateEntry({
   instructorName,
   plate,
   category,
   instructors,
-}: Omit<VehicleAccreditationCheckInput, 'isManualPlate'>): boolean {
+}: VehicleAccreditationCheckInput): boolean {
   const trimmedPlate = (plate || '').trim();
-  if (!trimmedPlate || trimmedPlate === 'A DEFINIR') {
-    return false;
-  }
+  if (!trimmedPlate || trimmedPlate === 'A DEFINIR') return false;
 
   const trimmedInstructor = (instructorName || '').trim();
   if (
@@ -111,61 +115,17 @@ export function isSavedManualPlate({
   }
 
   const instructor = instructors.find((item) => item.name === trimmedInstructor);
-  if (!instructor) {
-    return false;
-  }
+  if (!instructor) return false;
 
   const expectedType = category === 'A' ? 'MOTO' : 'CAR';
-  const normalizedTargetPlate = trimmedPlate.toUpperCase();
-  const hasMatchingVehicle = (instructor.vehicles || []).some(
+  const normalizedPlate = trimmedPlate.toUpperCase();
+  const isListedVehicle = (instructor.vehicles ?? []).some(
     (v) =>
       v.type === expectedType &&
-      (v.plate || '').trim().toUpperCase() === normalizedTargetPlate,
+      (v.plate || '').trim().toUpperCase() === normalizedPlate,
   );
-  if (hasMatchingVehicle) {
-    return false;
-  }
 
-  const hasActiveVehiclesOfType = (instructor.vehicles || []).some(
-    (v) => v.type === expectedType && v.active,
-  );
-  const matchesLegacyPlate =
-    !hasActiveVehiclesOfType &&
-    Boolean(instructor.category?.includes(category)) &&
-    (instructor.plate || '').trim().toUpperCase() === normalizedTargetPlate;
-
-  return !matchesLegacyPlate;
-}
-
-export function detectSavedManualPlatesForRequest(
-  request: {
-    intendedCategory?: string | null;
-    instructor?: string | null;
-    vehiclePlate?: string | null;
-  },
-  instructors: Instructor[],
-): { A: string | null; B: string | null } {
-  const intended = request.intendedCategory || '';
-  const result: { A: string | null; B: string | null } = { A: null, B: null };
-  const categories: Array<'A' | 'B'> =
-    intended === 'AB' ? ['A', 'B'] : intended === 'A' || intended === 'B' ? [intended] : [];
-
-  for (const cat of categories) {
-    const instr = extractCategoryValue(request.instructor || undefined, intended, cat);
-    const plate = extractCategoryValue(request.vehiclePlate || undefined, intended, cat);
-    if (
-      isSavedManualPlate({
-        instructorName: instr,
-        plate,
-        category: cat,
-        instructors,
-      })
-    ) {
-      result[cat] = plate.trim().toUpperCase();
-    }
-  }
-
-  return result;
+  return !isListedVehicle;
 }
 
 export function stripUiOnlyRequestFlags<T extends Record<string, any>>(

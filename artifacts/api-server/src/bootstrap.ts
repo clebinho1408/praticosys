@@ -58,6 +58,7 @@ export async function ensureInMemoryBaseSchema(): Promise<void> {
       id text PRIMARY KEY,
       nome text NOT NULL,
       matricula text NOT NULL,
+      email text,
       pode_examinar_comum boolean DEFAULT true,
       pode_examinar_pcd boolean DEFAULT false,
       categorias jsonb DEFAULT '[]'::jsonb,
@@ -114,6 +115,10 @@ export async function ensureInMemoryBaseSchema(): Promise<void> {
       max_vagas_b integer DEFAULT 10,
       tipo text NOT NULL,
       status text NOT NULL,
+      email_status text,
+      email_erro text,
+      email_enviado_em timestamp,
+      email_agendado_para timestamp,
       motivo_cancelamento text,
       local_id text,
       criado_em timestamp DEFAULT now()

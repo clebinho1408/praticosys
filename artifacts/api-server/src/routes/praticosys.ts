@@ -23,6 +23,9 @@ import {
 } from "../../../../functions/_school-sync-propagation.js";
 // @ts-ignore Shared instructor vehicle synchronization planner.
 import { planInstructorVehicleSync } from "../../../../functions/_instructor-vehicles.js";
+// @ts-ignore Shared banca status rule (fechamento 17:30 do dia útil anterior).
+import { calculateBancaStatus } from "../../../../functions/_banca-status.js";
+import { maybeEmailBancaListOnClose } from "../banca-status-job.js";
 import { db } from "@workspace/db";
 import {
   users, drivingSchools, examiners, instructors, vehicles,
@@ -31,7 +34,7 @@ import {
   cnhbrasilRequests, cfcRequests, pcdRequests,
   cfcScheduleSlots, pcdScheduleSlots,
 } from "@workspace/db";
-import { eq, and, like, or, isNotNull, desc, sql } from "drizzle-orm";
+import { eq, and, like, or, inArray, isNotNull, desc, sql } from "drizzle-orm";
 import crypto from "crypto";
 import { createHash } from "crypto";
 import type { Request, Response } from "express";
@@ -475,10 +478,17 @@ const rotationSyncTables = {
 };
 
 // ─── SCHOOLS ──────────────────────────────────────────────────────────────────
+let lastRotationSyncAt = 0;
+const ROTATION_SYNC_MIN_INTERVAL_MS = 10_000;
+
 router.get("/schools", async (_req, res) => {
   try {
-    const { schools } = await syncAllRotationSchedulesOnDb(db, rotationSyncTables);
-    return res.json(schools);
+    if (Date.now() - lastRotationSyncAt >= ROTATION_SYNC_MIN_INTERVAL_MS) {
+      lastRotationSyncAt = Date.now();
+      const { schools } = await syncAllRotationSchedulesOnDb(db, rotationSyncTables);
+      return res.json(schools);
+    }
+    return res.json(await db.select().from(drivingSchools));
   }
   catch (err: any) { return res.status(500).json({ error: err.message }); }
 });
@@ -560,9 +570,14 @@ router.delete("/schools", async (req, res) => {
 });
 
 // ─── EXAMINERS ────────────────────────────────────────────────────────────────
+let examinersSchemaEnsured = false;
 router.get("/examiners", async (_req, res) => {
   try {
-    try { await db.execute(sql`ALTER TABLE examinadores ADD COLUMN IF NOT EXISTS max_vagas_mudanca_padrao integer`); } catch {}
+    if (!examinersSchemaEnsured) {
+      examinersSchemaEnsured = true;
+      try { await db.execute(sql`ALTER TABLE examinadores ADD COLUMN IF NOT EXISTS max_vagas_mudanca_padrao integer`); } catch {}
+      try { await db.execute(sql`ALTER TABLE examinadores ADD COLUMN IF NOT EXISTS email text`); } catch {}
+    }
     return res.json(await db.select().from(examiners));
   }
   catch (err: any) { return res.status(500).json({ error: err.message }); }
@@ -730,16 +745,8 @@ router.delete("/instructors", async (req, res) => {
 });
 
 // ─── SCHEDULES ────────────────────────────────────────────────────────────────
-const calcStatus = (dateStr: string, timeStr: string, cur: string) => {
-  if (cur === "CANCELLED") return "CANCELLED";
-  const cleanDate = dateStr.split("T")[0];
-  const now = new Date();
-  const examDate = new Date(`${cleanDate}T${timeStr}`);
-  const ms = 60 * 60 * 1000;
-  if (now > new Date(examDate.getTime() + 4 * ms)) return "CONCLUDED";
-  if (now > new Date(examDate.getTime() - 12 * ms)) return "CLOSED";
-  return "OPEN";
-};
+const calcStatus = (dateStr: string, timeStr: string, cur: string) =>
+  calculateBancaStatus(dateStr, timeStr, cur);
 
 router.get("/schedules", async (_req, res) => {
   try {
@@ -756,6 +763,9 @@ router.get("/schedules", async (_req, res) => {
         }
         await db.update(examSchedules).set({ status: calc }).where(eq(examSchedules.id, s.id));
         s.status = calc;
+        if (calc === "CLOSED") {
+          await maybeEmailBancaListOnClose(s);
+        }
       }
     }
     const synced = await syncCnhRotationBancasOnDb(
@@ -834,6 +844,9 @@ router.put("/schedules", async (req, res) => {
       if (nextStatus !== updatedRow.status) {
         await db.update(examSchedules).set({ status: nextStatus }).where(eq(examSchedules.id, id));
         updatedRow.status = nextStatus;
+        if (nextStatus === "CLOSED") {
+          await maybeEmailBancaListOnClose(updatedRow);
+        }
       }
     }
     await syncCnhRotationBancasOnDb(db, {
@@ -934,7 +947,7 @@ async function findSlotById(id: string): Promise<{ row: any; module: 'CFC' | 'PC
 
 router.get("/requests", async (req, res) => {
   try {
-    const { cpf } = req.query as any;
+    const { cpf, modulo } = req.query as any;
     const role = (req as any).sessionUser?.role;
     const needsMask = role === "CONSULTANT" || role === "EXAMINER";
     const formatRow = (r: any) => needsMask && r?.cpf ? { ...r, cpf: maskCpf(r.cpf) } : r;
@@ -956,6 +969,25 @@ router.get("/requests", async (req, res) => {
       ]);
       const decrypted = await Promise.all([...cnhRows, ...pcdRows].map(r => decryptRequestPiiSafe(r, process.env)));
       return res.json(decrypted.filter(r => String(r?.cpf ?? "").replace(/\D/g, "").includes(clean)).map(formatRow));
+    }
+    const moduloFilter = typeof modulo === "string"
+      ? modulo.split(",").map((m: string) => m.trim().toUpperCase()).filter(Boolean)
+      : [];
+    const wantsAll = moduloFilter.length === 0 || moduloFilter.includes("ALL");
+    if (!wantsAll) {
+      const wantsCnh = moduloFilter.includes("CNH_BRASIL");
+      const wantsCfc = moduloFilter.includes("CFC");
+      const wantsPcd = moduloFilter.includes("PCD");
+      const [cnhRows, cfcRows, pcdRows] = await Promise.all([
+        wantsCnh ? db.select().from(cnhbrasilRequests) : Promise.resolve([] as any[]),
+        wantsCfc ? db.select().from(cfcRequests) : Promise.resolve([] as any[]),
+        wantsPcd ? db.select().from(pcdRequests) : Promise.resolve([] as any[]),
+      ]);
+      const [decCnh, decPcd] = await Promise.all([
+        Promise.all((cnhRows as any[]).map(r => decryptRequestPiiSafe(r, process.env))),
+        Promise.all((pcdRows as any[]).map(r => decryptRequestPiiSafe(r, process.env))),
+      ]);
+      return res.json([...decCnh.map(formatRow), ...(cfcRows as any[]), ...decPcd.map(formatRow)]);
     }
     const [cnhRows, cfcRows, pcdRows] = await Promise.all([
       db.select().from(cnhbrasilRequests),
@@ -1017,6 +1049,41 @@ const AUDIT_TRACKED_FIELDS = [
   'practicalCourseInserted','taxaPaga','disabilityType','specialNeeds',
   'observation','cancellationReason','examModalityA','examModalityB',
 ];
+
+const AUDIT_FIELD_LABELS: Record<string, string> = {
+  studentName: 'Nome', socialName: 'Nome social', cpf: 'CPF', phone: 'Telefone', email: 'E-mail',
+  address: 'Endereço', city: 'Cidade', requestType: 'Tipo de solicitação', examType: 'Tipo de exame',
+  intendedCategory: 'Categoria', source: 'Origem', paidFee: 'Taxa paga',
+  completedPracticalCourse: 'Curso prático concluído', practicalHours: 'Horas práticas',
+  hasVehicle: 'Possui veículo', cnhRestriction: 'Restrição da CNH', instructor: 'Instrutor',
+  vehiclePlate: 'Placa do veículo', checklistVehicle: 'Checklist do veículo',
+  practicalCourseInserted: 'Curso prático inserido', taxaPaga: 'Taxa paga',
+  disabilityType: 'Tipo de deficiência', specialNeeds: 'Necessidades especiais',
+  observation: 'Observação', cancellationReason: 'Motivo do cancelamento',
+  examModalityA: 'Modalidade A', examModalityB: 'Modalidade B',
+};
+
+async function describeBancaForAudit(scheduleId?: string | null): Promise<Record<string, any>> {
+  if (!scheduleId) return {};
+  try {
+    const [row] = await db.select().from(examSchedules).where(eq(examSchedules.id, scheduleId)).limit(1);
+    if (!row) return { bancaId: scheduleId };
+    const ids = (((row as any).examinerIds as string[] | null) ?? []).filter(Boolean);
+    const names = ids.length
+      ? (await db.select({ id: examiners.id, name: examiners.name }).from(examiners)
+          .where(inArray(examiners.id, ids))).map(e => e.name).filter(Boolean)
+      : [];
+    return {
+      bancaId: row.id,
+      bancaCode: (row as any).code ?? null,
+      bancaDate: (row as any).date ?? null,
+      bancaTime: (row as any).time ?? null,
+      bancaExaminers: names,
+    };
+  } catch {
+    return { bancaId: scheduleId };
+  }
+}
 
 router.put("/requests", async (req, res) => {
   try {
@@ -1154,27 +1221,38 @@ router.put("/requests", async (req, res) => {
     if (record?.modulo === 'CNH_BRASIL') {
       try {
         let action: string | null = null;
+        const changedFields: string[] = [];
         if (body.scheduleId && body.status === 'SCHEDULED') {
           action = 'Foi adicionado na Banca';
         } else if (body.scheduleId === null && body.status === 'WAITING_SCHEDULING') {
           action = 'Foi excluído da Banca';
         } else {
-          const changed = AUDIT_TRACKED_FIELDS.some(f => {
+          for (const f of AUDIT_TRACKED_FIELDS) {
+            if (rawUpdates[f] === undefined) continue;
             const oldVal = (found?.row as any)?.[f];
-            const newVal = rawUpdates[f];
-            if (newVal === undefined) return false;
-            return String(oldVal ?? '') !== String(newVal ?? '');
-          });
-          if (changed) action = 'Foi modificado';
+            if (String(oldVal ?? '') !== String(rawUpdates[f] ?? '')) {
+              changedFields.push(AUDIT_FIELD_LABELS[f] ?? f);
+            }
+          }
+          if (changedFields.length > 0) action = 'Foi modificado';
         }
         if (action) {
+          const bancaId = action === 'Foi excluído da Banca'
+            ? (found?.row as any)?.scheduleId
+            : (body.scheduleId ?? record.scheduleId);
+          const bancaDetails = await describeBancaForAudit(bancaId);
           await db.insert(auditLogs).values({
             id: crypto.randomUUID(),
             userId: (req as any).sessionUser.id,
             userName: (req as any).sessionUser.name,
             userRole: (req as any).sessionUser.role,
             action, entity: 'CNH_BRASIL_CANDIDATO', entityId: record.id,
-            details: { cpf: maskCpf(record.cpf) || null, name: record.studentName ?? null },
+            details: {
+              cpf: maskCpf(record.cpf) || null,
+              name: record.studentName ?? null,
+              ...bancaDetails,
+              ...(changedFields.length > 0 ? { changedFields } : {}),
+            },
           });
         }
       } catch {}

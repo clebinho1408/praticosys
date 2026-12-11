@@ -3,6 +3,7 @@
 import React, { useEffect, useState } from 'react';
 import { api } from '../services/api';
 import { specialExamLabel, receiptInstructor } from '../../../../functions/_cnh-exam-modality';
+import { bancaCloseInstant } from '../../../../functions/_banca-status';
 import { ExamRequest, ExamSchedule, ExamLocation, ExamType, Examiner, ExamStatus, SystemSettings, User, UserRole, BlockedDate, RequestSource, City, DrivingSchool } from '../types';
 import { isDateBlocked, isDateInPast } from '../lib/dateBlocking';
 import { cnhBancaSuggestions, type CnhBancaCommitment } from '../lib/cnhBancaRotation';
@@ -39,7 +40,9 @@ import {
   ClipboardList,
   UserCheck,
   Copy,
-  Check
+  Check,
+  MailCheck,
+  MailX
 } from 'lucide-react';
 import DatePicker from '../components/DatePicker';
 
@@ -139,8 +142,8 @@ const ClosingCountdown: React.FC<{ date: string; time: string }> = ({ date, time
             if (!date || !time) return;
             
             const examDate = new Date(`${date.split('T')[0]}T${time}`);
-            // Regra de fechamento: 12h antes da prova
-            const closingDate = new Date(examDate.getTime() - (12 * 60 * 60 * 1000));
+            // Regra de fechamento: 17:30 do dia útil anterior (segunda → sexta 17:30)
+            const closingDate = bancaCloseInstant(date, time) ?? new Date(examDate.getTime() - (12 * 60 * 60 * 1000));
             const now = new Date();
             
             const diff = closingDate.getTime() - now.getTime();
@@ -1422,6 +1425,18 @@ Estamos confirmando sua presença na Prova Prática *(Categoria {CATEGORIA})* [C
                         <Clock className="h-4 w-4" /> {s.time}
                     </div>
                     {s.status === 'OPEN' && <ClosingCountdown date={s.date} time={s.time} />}
+                    {s.status === 'CLOSED' && s.emailStatus === 'SENT' && (
+                        <div className="flex items-center gap-1 text-xs font-bold text-green-700 bg-green-50 px-2 py-1 rounded-md border border-green-200 mt-2 w-fit">
+                            <MailCheck className="h-3 w-3" />
+                            <span>E-mail enviado</span>
+                        </div>
+                    )}
+                    {s.status === 'CLOSED' && s.emailStatus === 'ERROR' && (
+                        <div className="flex items-center gap-1 text-xs font-bold text-red-700 bg-red-50 px-2 py-1 rounded-md border border-red-200 mt-2 w-fit" title={s.emailError ?? undefined}>
+                            <MailX className="h-3 w-3" />
+                            <span>Erro ao enviar e-mail</span>
+                        </div>
+                    )}
                     <div className="space-y-2 border-t pt-4">
                         <div className="flex items-center gap-2 text-sm text-gray-600">
                             <UserIcon className="h-4 w-4 opacity-50" />

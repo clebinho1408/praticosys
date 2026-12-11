@@ -58,7 +58,7 @@ export const CfcModule: React.FC<{ stats?: any; title?: string; user?: User | nu
         setLoading(true);
         try {
             const [reqs, slots, results] = await Promise.all([
-                api.getRequests(),
+                api.getRequests({ modulo: 'CFC' }),
                 api.getScheduleSlots().catch(() => [] as any[]),
                 api.getBancaResults()
             ]);

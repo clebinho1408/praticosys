@@ -439,6 +439,11 @@ export async function runMigrations() {
     await db.execute(sql`ALTER TABLE autoescolas ADD COLUMN IF NOT EXISTS perfil_cnh_brasil boolean NOT NULL DEFAULT false`);
     await db.execute(sql`ALTER TABLE examinadores ADD COLUMN IF NOT EXISTS rodizio_provas boolean NOT NULL DEFAULT false`);
     await db.execute(sql`ALTER TABLE examinadores ADD COLUMN IF NOT EXISTS disponibilidade_rodizio jsonb`);
+    await db.execute(sql`ALTER TABLE examinadores ADD COLUMN IF NOT EXISTS email text`);
+    await db.execute(sql`ALTER TABLE bancas ADD COLUMN IF NOT EXISTS email_status text`);
+    await db.execute(sql`ALTER TABLE bancas ADD COLUMN IF NOT EXISTS email_erro text`);
+    await db.execute(sql`ALTER TABLE bancas ADD COLUMN IF NOT EXISTS email_enviado_em timestamp`);
+    await db.execute(sql`ALTER TABLE bancas ADD COLUMN IF NOT EXISTS email_agendado_para timestamp`);
     await db.execute(sql`ALTER TABLE vagas_cfc ADD COLUMN IF NOT EXISTS quantidades_categoria jsonb`);
     await db.execute(sql`ALTER TABLE vagas_pcd ADD COLUMN IF NOT EXISTS quantidades_categoria jsonb`);
     for (const stmt of PII_V3_NEON_SQL.split(';').map(s => s.trim()).filter(Boolean)) {

@@ -149,6 +149,30 @@ export function isSystemDateBlockedForRotation(
   return { blocked: false };
 }
 
+/** Recesso de fim de ano: nenhuma escala de rodízio é gerada nesse intervalo. */
+export const ROTATION_RECESS_START = '2026-12-19';
+export const ROTATION_RECESS_END = '2027-01-03';
+/** Horizonte estendido: enquanto hoje <= esta data, gera o cronograma até ela (mín. 30 dias); depois volta a 30. */
+export const ROTATION_EXTENDED_TARGET_END = '2027-01-29';
+
+export function isRecessoRotationDate(date: string): boolean {
+  return isCalendarDate(date) && date >= ROTATION_RECESS_START && date <= ROTATION_RECESS_END;
+}
+
+export function resolveRotationHorizonDays(today = businessDate()): number {
+  if (!isCalendarDate(today)) return 30;
+  if (today <= ROTATION_EXTENDED_TARGET_END) {
+    return Math.max(30, diffCalendarDays(today, ROTATION_EXTENDED_TARGET_END));
+  }
+  return 30;
+}
+
+/** Turno do horário: Manhã = até 12:00; Tarde = depois de 12:00. */
+export function rotationTurnOf(time: string): 'MANHA' | 'TARDE' {
+  const t = normalizeScaleTime(time);
+  return isValidScaleTime(t) && t <= '12:00' ? 'MANHA' : 'TARDE';
+}
+
 export function resolveCityIdByName(schoolCity: string | undefined | null, cities: RotationCityLike[]): string | null {
   const target = String(schoolCity ?? '').trim().toUpperCase();
   if (!target) return null;
@@ -874,6 +898,7 @@ interface CandidateScore {
   otherDateCount: number;
   schoolCount: number;
   thisWeekCount: number;
+  repeatsTurn: number;
   otherTotalCount: number;
 }
 
@@ -887,6 +912,7 @@ function scoreRotationCandidate(params: {
   thisWeekCounts: Map<string, number>;
   thisDateCounts: Map<string, number>;
   thisDateTimeCounts: Map<string, number>;
+  thisWeekTurnCounts?: Map<string, number>;
 }): CandidateScore {
   const {
     examiner,
@@ -898,6 +924,7 @@ function scoreRotationCandidate(params: {
     thisWeekCounts,
     thisDateCounts,
     thisDateTimeCounts,
+    thisWeekTurnCounts,
   } = params;
   const exId = examiner.id;
   const weekExKey = `${weekKey}|${exId}`;
@@ -917,6 +944,9 @@ function scoreRotationCandidate(params: {
   const otherWeekTotal = crossIndex.weekTotalCounts.get(weekExKey) ?? 0;
   const schoolCount = schoolCounts.get(exId) ?? 0;
   const thisWeekCount = thisWeekCounts.get(weekExKey) ?? 0;
+  const repeatsTurn = thisWeekTurnCounts
+    ? (thisWeekTurnCounts.get(`${weekExKey}|${rotationTurnOf(time)}`) ?? 0) > 0 ? 1 : 0
+    : 0;
   const otherTotalCount = crossIndex.totalCounts.get(exId) ?? 0;
 
   return {
@@ -927,6 +957,7 @@ function scoreRotationCandidate(params: {
     otherDateCount,
     schoolCount,
     thisWeekCount,
+    repeatsTurn,
     otherTotalCount,
   };
 }
@@ -940,6 +971,7 @@ function compareCandidateScores(a: CandidateScore, b: CandidateScore): number {
     a.otherDateCount - b.otherDateCount ||
     a.schoolCount - b.schoolCount ||
     a.thisWeekCount - b.thisWeekCount ||
+    a.repeatsTurn - b.repeatsTurn ||
     a.otherTotalCount - b.otherTotalCount
   );
 }
@@ -972,7 +1004,7 @@ export interface SyncRotationScheduleResult {
 
 export function syncRollingRotationSchedule(input: SyncRotationScheduleInput): SyncRotationScheduleResult {
   const today = input.today ?? businessDate();
-  const horizonDays = input.horizonDays ?? 30;
+  const horizonDays = input.horizonDays ?? resolveRotationHorizonDays(today);
   const maxDate = addCalendarDays(today, horizonDays);
   const blockedDates = input.blockedDates ?? [];
   const pausedSet = new Set((input.pausedDates ?? []).filter(isCalendarDate));
@@ -1023,6 +1055,7 @@ export function syncRollingRotationSchedule(input: SyncRotationScheduleInput): S
   const isAutoEntryStillValid = (entry: RotationScheduleEntry): boolean => {
     if (!isCalendarDate(entry.date) || entry.date < today || entry.date > maxDate) return false;
     if (suppressedSet.has(entry.date) || pausedSet.has(entry.date)) return false;
+    if (isRecessoRotationDate(entry.date)) return false;
     const weekday = scaleWeekday(entry.date);
     if (!normalizedConfig.days.includes(weekday)) return false;
     if (isSystemDateBlockedForRotation(entry.date, blockedDates, input.systemSettings).blocked) return false;
@@ -1117,6 +1150,7 @@ export function syncRollingRotationSchedule(input: SyncRotationScheduleInput): S
   const thisWeekCounts = new Map<string, number>();
   const thisDateCounts = new Map<string, number>();
   const thisDateTimeCounts = new Map<string, number>();
+  const thisWeekTurnCounts = new Map<string, number>();
 
   for (const ex of input.examiners) {
     counts.set(ex.id, 0);
@@ -1134,6 +1168,10 @@ export function syncRollingRotationSchedule(input: SyncRotationScheduleInput): S
       const t = normalizeScaleTime(entry.time);
       if (isValidScaleTime(t)) {
         thisDateTimeCounts.set(`${entry.date}|${t}|${entry.examiner}`, (thisDateTimeCounts.get(`${entry.date}|${t}|${entry.examiner}`) ?? 0) + 1);
+        thisWeekTurnCounts.set(
+          `${wk}|${entry.examiner}|${rotationTurnOf(t)}`,
+          (thisWeekTurnCounts.get(`${wk}|${entry.examiner}|${rotationTurnOf(t)}`) ?? 0) + 1,
+        );
       }
     }
   }
@@ -1150,7 +1188,7 @@ export function syncRollingRotationSchedule(input: SyncRotationScheduleInput): S
   const remainingCandidateDates = new Map<string, number>();
   const candidatesByDate = new Map<string, { examiner: RotationExaminerLike; time: string }[]>();
   for (const date of dates) {
-    if (coveredDates.has(date) || suppressedSet.has(date) || pausedSet.has(date)) continue;
+    if (coveredDates.has(date) || suppressedSet.has(date) || pausedSet.has(date) || isRecessoRotationDate(date)) continue;
     const weekday = scaleWeekday(date);
     if (!normalizedConfig.days.includes(weekday)) continue;
     if (isSystemDateBlockedForRotation(date, blockedDates, input.systemSettings).blocked) continue;
@@ -1165,7 +1203,7 @@ export function syncRollingRotationSchedule(input: SyncRotationScheduleInput): S
   }
 
   for (const date of dates) {
-    if (coveredDates.has(date) || suppressedSet.has(date) || pausedSet.has(date)) continue;
+    if (coveredDates.has(date) || suppressedSet.has(date) || pausedSet.has(date) || isRecessoRotationDate(date)) continue;
     const weekday = scaleWeekday(date);
     if (!normalizedConfig.days.includes(weekday)) continue;
     if (isSystemDateBlockedForRotation(date, blockedDates, input.systemSettings).blocked) continue;
@@ -1191,6 +1229,7 @@ export function syncRollingRotationSchedule(input: SyncRotationScheduleInput): S
         thisWeekCounts,
         thisDateCounts,
         thisDateTimeCounts,
+        thisWeekTurnCounts,
       }),
     }));
 
@@ -1225,6 +1264,12 @@ export function syncRollingRotationSchedule(input: SyncRotationScheduleInput): S
     }
     thisDateCounts.set(`${date}|${chosen.examiner.id}`, (thisDateCounts.get(`${date}|${chosen.examiner.id}`) ?? 0) + 1);
     thisDateTimeCounts.set(`${date}|${chosen.time}|${chosen.examiner.id}`, (thisDateTimeCounts.get(`${date}|${chosen.time}|${chosen.examiner.id}`) ?? 0) + 1);
+    if (weekKey) {
+      thisWeekTurnCounts.set(
+        `${weekKey}|${chosen.examiner.id}|${rotationTurnOf(chosen.time)}`,
+        (thisWeekTurnCounts.get(`${weekKey}|${chosen.examiner.id}|${rotationTurnOf(chosen.time)}`) ?? 0) + 1,
+      );
+    }
 
     const seenForDate = new Set<string>();
     for (const c of candidates) {
@@ -1473,7 +1518,7 @@ function fisherYatesShuffle<T>(items: T[], rng: () => number): T[] {
 
 export function shuffleRotationSchedule(input: ShuffleRotationScheduleInput): SyncRotationScheduleResult {
   const today = input.today ?? businessDate();
-  const horizonDays = input.horizonDays ?? 30;
+  const horizonDays = input.horizonDays ?? resolveRotationHorizonDays(today);
   const maxDate = addCalendarDays(today, horizonDays);
   const blockedDates = input.blockedDates ?? [];
   const pausedSet = new Set((input.pausedDates ?? []).filter(isCalendarDate));
@@ -1528,7 +1573,7 @@ export function shuffleRotationSchedule(input: ShuffleRotationScheduleInput): Sy
 
   const dateSlots: { date: string; candidates: { examiner: RotationExaminerLike; time: string }[]; distinctExaminerCount: number }[] = [];
   for (const date of listForwardDates(today, horizonDays)) {
-    if (coveredDates.has(date) || suppressedSet.has(date) || pausedSet.has(date)) continue;
+    if (coveredDates.has(date) || suppressedSet.has(date) || pausedSet.has(date) || isRecessoRotationDate(date)) continue;
     const weekday = scaleWeekday(date);
     if (!normalizedConfig.days.includes(weekday)) continue;
     if (isSystemDateBlockedForRotation(date, blockedDates, input.systemSettings).blocked) continue;
@@ -1574,6 +1619,7 @@ export function shuffleRotationSchedule(input: ShuffleRotationScheduleInput): Sy
     const thisWeekCounts = new Map<string, number>();
     const thisDateCounts = new Map<string, number>();
     const thisDateTimeCounts = new Map<string, number>();
+    const thisWeekTurnCounts = new Map<string, number>();
 
     for (const ex of input.examiners) {
       counts.set(ex.id, 0);
@@ -1589,6 +1635,10 @@ export function shuffleRotationSchedule(input: ShuffleRotationScheduleInput): Sy
         const t = normalizeScaleTime(entry.time);
         if (isValidScaleTime(t)) {
           thisDateTimeCounts.set(`${entry.date}|${t}|${entry.examiner}`, (thisDateTimeCounts.get(`${entry.date}|${t}|${entry.examiner}`) ?? 0) + 1);
+          thisWeekTurnCounts.set(
+            `${wk}|${entry.examiner}|${rotationTurnOf(t)}`,
+            (thisWeekTurnCounts.get(`${wk}|${entry.examiner}|${rotationTurnOf(t)}`) ?? 0) + 1,
+          );
         }
       }
     }
@@ -1622,6 +1672,7 @@ export function shuffleRotationSchedule(input: ShuffleRotationScheduleInput): Sy
           thisWeekCounts,
           thisDateCounts,
           thisDateTimeCounts,
+          thisWeekTurnCounts,
         }),
       }));
 
@@ -1651,6 +1702,10 @@ export function shuffleRotationSchedule(input: ShuffleRotationScheduleInput): Sy
       }
       thisDateCounts.set(`${slot.date}|${chosen.examiner.id}`, (thisDateCounts.get(`${slot.date}|${chosen.examiner.id}`) ?? 0) + 1);
       thisDateTimeCounts.set(`${slot.date}|${chosen.time}|${chosen.examiner.id}`, (thisDateTimeCounts.get(`${slot.date}|${chosen.time}|${chosen.examiner.id}`) ?? 0) + 1);
+      if (weekKey) {
+        const turnKey = `${weekKey}|${chosen.examiner.id}|${rotationTurnOf(chosen.time)}`;
+        thisWeekTurnCounts.set(turnKey, (thisWeekTurnCounts.get(turnKey) ?? 0) + 1);
+      }
     }
 
     const candidateFinal = [...manualEntries, ...generated].sort(
@@ -1871,7 +1926,7 @@ export function buildExaminerUpcomingSchedules(
   if (!examiner?.id) return [];
 
   const today = input.today && isCalendarDate(input.today) ? input.today : businessDate();
-  const horizonDays = Math.max(0, input.horizonDays ?? 30);
+  const horizonDays = Math.max(0, input.horizonDays ?? resolveRotationHorizonDays(today));
   const maxDate = addCalendarDays(today, horizonDays);
   const blockedDates = input.blockedDates ?? [];
   const examinerNameUpper = String(examiner.name ?? '').trim().toUpperCase();
@@ -2023,7 +2078,7 @@ export function buildExaminerUpcomingSchedules(
         const suppressedDates = Array.isArray(school.mainSchedule?.suppressedRotationDates)
           ? school.mainSchedule!.suppressedRotationDates!
           : [];
-        if (suppressedDates.includes(date)) continue;
+        if (suppressedDates.includes(date) || isRecessoRotationDate(date)) continue;
         const rawEntries = Array.isArray(school.mainSchedule?.rotationEntries)
           ? school.mainSchedule!.rotationEntries
           : [];
@@ -2072,7 +2127,7 @@ export function buildExaminerUpcomingSchedules(
             });
           }
         }
-      } else if (resolved.kind === 'WEEKLY_SLOTS' && (!school.examRotation || school.provisionalSchedule?.active)) {
+      } else if (resolved.kind === 'WEEKLY_SLOTS') {
         if (systemBlocked) continue;
         if (resolved.schedule.frequency === '15_DAYS') {
           if (resolved.slots.length === 0) continue;
@@ -2115,7 +2170,7 @@ export function formatExaminerUpcomingSchedulesWhatsApp(input: {
   items: Pick<ExaminerUpcomingScheduleItem, 'date' | 'time' | 'schoolName'>[];
 }): string {
   const lines: string[] = [];
-  lines.push('*Escala Prova Prática dos próximos 30 dias*');
+  lines.push('*Escala Prova Prática dos próximos 60 dias*');
   const examinerName = String(input.examinerName ?? '').trim();
   if (examinerName) {
     lines.push('');
@@ -2124,7 +2179,7 @@ export function formatExaminerUpcomingSchedulesWhatsApp(input: {
   lines.push('');
 
   if (!Array.isArray(input.items) || input.items.length === 0) {
-    lines.push('Nenhuma escala encontrada nos próximos 30 dias.');
+    lines.push('Nenhuma escala encontrada nos próximos 60 dias.');
   } else {
     input.items.forEach((item, index) => {
       if (index > 0) lines.push('');
