@@ -5,6 +5,9 @@ export function confirmedVacancies(
   request: Pick<ExamRequest, 'requestType' | 'examinerId' | 'categoryQuantities' | 'examType' | 'intendedCategory' | 'schoolId'>,
   examiners: Examiner[],
 ): [string, number][] {
+  if (request.categoryQuantities && Object.keys(request.categoryQuantities).length > 0) {
+    return Object.entries(request.categoryQuantities);
+  }
   if (request.requestType !== RequestType.FIXA) {
     return Object.entries(request.categoryQuantities ?? {});
   }
