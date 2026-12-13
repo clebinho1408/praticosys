@@ -81,3 +81,80 @@ export async function sendOtpEmail(
     clearTimeout(timeout);
   }
 }
+
+export async function sendTemporaryPasswordEmail(
+  apiKey: string,
+  to: string,
+  userName: string,
+  login: string,
+  temporaryPassword: string,
+  agencyName: string = 'PráticoSys',
+  fromEmail: string = 'onboarding@resend.dev',
+): Promise<OtpEmailDelivery> {
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 8_000);
+
+  try {
+    const resp = await fetch('https://api.resend.com/emails', {
+      method: 'POST',
+      signal: controller.signal,
+      headers: {
+        'Authorization': `Bearer ${apiKey}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        from: `${agencyName} <${fromEmail}>`,
+        to: [to],
+        subject: `[${agencyName}] Nova Senha Temporária de Acesso`,
+        html: `
+          <div style="font-family:sans-serif;max-width:520px;margin:0 auto;padding:32px;background:#ffffff;border:1px solid #e5e7eb;border-radius:12px;">
+            <div style="text-align:center;margin-bottom:24px;">
+              <h2 style="color:#1e40af;margin:0 0 8px 0;font-size:22px;">Nova Senha Temporária</h2>
+              <p style="color:#6b7280;margin:0;font-size:14px;">Acesso ao sistema <strong>${agencyName}</strong></p>
+            </div>
+            <p style="color:#374151;margin-bottom:12px;font-size:15px;">Olá, <strong>${userName || 'Usuário'}</strong>.</p>
+            <p style="color:#374151;margin-bottom:20px;font-size:14px;line-height:1.5;">Uma nova senha temporária foi gerada pelo administrador para o seu usuário (login: <strong>${login || ''}</strong>).</p>
+            <div style="background:#eff6ff;border:2px solid #bfdbfe;border-radius:10px;padding:20px;text-align:center;margin:24px 0;">
+              <span style="display:block;font-size:12px;color:#1e40af;text-transform:uppercase;font-weight:700;letter-spacing:1px;margin-bottom:8px;">Sua Senha Temporária</span>
+              <span style="font-family:Consolas, Monaco, monospace;font-size:20px;font-weight:700;color:#1e3a8a;letter-spacing:1px;word-break:break-all;">${temporaryPassword}</span>
+            </div>
+            <div style="color:#92400e;background:#fef3c7;border:1px solid #fde68a;border-radius:8px;padding:12px;font-size:13px;line-height:1.45;margin:20px 0;">
+              ⚠️ <strong>Importante:</strong> Todos os acessos anteriores deste usuário foram desconectados. Ao fazer login com esta nova senha, o sistema solicitará que você cadastre uma senha pessoal definitiva.
+            </div>
+            <p style="color:#6b7280;font-size:13px;margin-bottom:6px;">🔒 Nunca compartilhe sua senha com ninguém.</p>
+            <hr style="margin:24px 0;border:none;border-top:1px solid #e5e7eb;" />
+            <p style="color:#9ca3af;font-size:12px;margin:0;">Se você não solicitou ou não reconhece esta alteração, contate imediatamente a administração do sistema.</p>
+          </div>
+        `,
+      }),
+    });
+    if (resp.ok) return { ok: true };
+
+    console.error('[password-reset-email] Resend recusou o envio', { status: resp.status });
+    if (resp.status === 429) {
+      return { ok: false, status: resp.status, message: 'O serviço de e-mail recebeu muitas solicitações. Aguarde um minuto e tente novamente.' };
+    }
+    if (resp.status === 400 || resp.status === 422) {
+      return { ok: false, status: resp.status, message: 'O endereço de e-mail ou o remetente configurado não foi aceito. Confirme o e-mail cadastrado.' };
+    }
+    if (resp.status === 401) {
+      return { ok: false, status: resp.status, message: 'Chave RESEND_API_KEY recusada pelo provedor.' };
+    }
+    return { ok: false, status: resp.status, message: `O serviço de e-mail não pôde enviar a mensagem (status ${resp.status}).` };
+  } catch (cause) {
+    const timedOut = controller.signal.aborted;
+    console.error('[password-reset-email] Falha ao chamar o Resend', {
+      reason: timedOut ? 'timeout' : 'network_error',
+      error: cause instanceof Error ? cause.name : 'unknown',
+    });
+    return {
+      ok: false,
+      message: timedOut
+        ? 'O serviço de e-mail demorou demais para responder.'
+        : 'Não foi possível conectar ao serviço de e-mail.',
+    };
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+

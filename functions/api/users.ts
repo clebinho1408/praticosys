@@ -5,6 +5,7 @@ import { eq, sql } from 'drizzle-orm';
 import { hashPassword } from '../_password.js';
 import { validPassword } from '../_auth-security.js';
 import { credentialChange } from '../_security-transactions.js';
+import { sendTemporaryPasswordEmail } from '../_resend.js';
 
 const ADMIN_ONLY_FIELDS = ['password', 'twoFactorEnabled', 'two_factor_enabled', 'role'];
 
@@ -73,9 +74,11 @@ export const onRequest: PagesFunction<{ DATABASE_URL: string }> = async (context
       }
 
       // Se a atualização inclui senha em texto puro, criptografar antes de salvar
+      let rawPasswordForEmail: string | undefined;
       if (Object.hasOwn(updates, 'password')) {
         if (!validPassword(updates.password)) return error('Informe uma senha de 6 a 72 bytes, não um hash.', 400);
         if (confirmSessionRevocation !== true) return error('Confirme o encerramento das sessões deste usuário.', 409);
+        rawPasswordForEmail = updates.password;
         updates.password = await hashPassword(updates.password);
         updates.forcePasswordChange = true;
       }
@@ -83,7 +86,32 @@ export const onRequest: PagesFunction<{ DATABASE_URL: string }> = async (context
         await db.update(users).set(updates).where(eq(users.id, id)).returning();
       if (!updated.length) return error('Usuário não encontrado', 404);
       const { password, ...safe } = updated[0] as any;
-      return json(safe);
+
+      let emailDelivery: { ok: boolean; message?: string } | null = null;
+      if (rawPasswordForEmail && safe.email) {
+        const resendApiKey = env.RESEND_API_KEY;
+        const resendFromEmail = env.RESEND_FROM_EMAIL || 'onboarding@resend.dev';
+        if (resendApiKey) {
+          emailDelivery = await sendTemporaryPasswordEmail(
+            resendApiKey,
+            safe.email,
+            safe.name || safe.login,
+            safe.login,
+            rawPasswordForEmail,
+            'PráticoSys',
+            resendFromEmail,
+          );
+        } else {
+          emailDelivery = { ok: false, message: 'RESEND_API_KEY não configurada no servidor.' };
+        }
+      }
+
+      return json({
+        ...safe,
+        emailSent: emailDelivery?.ok ?? false,
+        emailTarget: safe.email || null,
+        emailMessage: emailDelivery?.ok ? undefined : emailDelivery?.message,
+      });
     }
 
     if (method === 'DELETE') {

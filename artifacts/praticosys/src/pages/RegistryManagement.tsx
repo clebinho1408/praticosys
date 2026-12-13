@@ -222,18 +222,34 @@ const UsersManager: React.FC<{ user: User }> = ({ user }) => {
   };
 
   const handleResetPassword = (id: string) => {
+      const targetUser = users.find(u => u.id === id);
+      const email = targetUser?.email || (editingUser?.id === id ? formData.email : undefined);
+
       setConfirmState({
           isOpen: true,
-          title: 'Resetar Senha',
-          message: 'Será gerada uma senha temporária aleatória e todos os acessos deste usuário serão encerrados. Entregue a nova senha por um canal privado. Deseja continuar?',
+          title: 'Gerar Nova Senha Temporária',
+          message: email
+            ? `Será gerada uma nova senha temporária para "${targetUser?.name || 'o usuário'}" e enviada automaticamente para o e-mail cadastrado na aba Contato & Segurança:\n\n📧 ${email}\n\nTodos os acessos atuais deste usuário serão encerrados por segurança. Deseja continuar?`
+            : `Atenção: O usuário "${targetUser?.name || ''}" NÃO possui e-mail cadastrado na aba Contato & Segurança.\n\nSerá gerada uma senha temporária exibida na tela e todos os acessos atuais serão encerrados. Deseja continuar?`,
           isDestructive: false,
           onConfirm: async () => {
               const temporaryPassword = crypto.randomUUID();
-              await api.updateUser(id, { password: temporaryPassword, forcePasswordChange: true, confirmSessionRevocation: true } as any);
-              alert(`Senha temporária (entregue por canal privado):\n${temporaryPassword}`);
+              try {
+                const res = await api.resetUserPassword(id, temporaryPassword);
+                fetchData();
+                if (res.emailSent) {
+                  alert(`✅ Nova senha temporária gerada e enviada com sucesso!\n\nDestinatário (Contato & Segurança):\n📧 ${res.emailTarget || email}\n\nSenha temporária:\n${temporaryPassword}\n\nTodos os acessos anteriores foram encerrados e o usuário deverá cadastrar uma nova senha no primeiro acesso.`);
+                } else if (res.emailTarget || email) {
+                  alert(`⚠️ Senha temporária gerada com sucesso:\n${temporaryPassword}\n\nPorém não foi possível enviar o e-mail (${res.emailMessage || 'verifique as configurações de e-mail'}).\nVocê pode informar a senha temporária acima ao usuário.`);
+                } else {
+                  alert(`🔑 Senha temporária gerada:\n${temporaryPassword}\n\nEste usuário não possui e-mail cadastrado na aba Contato & Segurança. Entregue esta senha ao usuário.`);
+                }
+              } catch (err: any) {
+                alert(`Erro ao redefinir senha: ${err?.message || 'Falha na comunicação'}`);
+              }
           }
       });
-  }
+  };
 
   const getRoleName = (role: string) => {
       switch(role) {
@@ -344,7 +360,7 @@ const UsersManager: React.FC<{ user: User }> = ({ user }) => {
                     </td>
                     <td className="px-4 py-3 text-right space-x-2 flex justify-end">
                       {user?.role === UserRole.ADMIN && (
-                          <button onClick={() => handleResetPassword(u.id)} className="text-yellow-600 hover:text-yellow-800" title="Gerar nova senha temporária e encerrar acessos">
+                          <button onClick={() => handleResetPassword(u.id)} className="text-yellow-600 hover:text-yellow-800" title="Gerar nova senha temporária e enviar por e-mail">
                               <Lock className="h-4 w-4" />
                           </button>
                       )}
@@ -630,6 +646,22 @@ const UsersManager: React.FC<{ user: User }> = ({ user }) => {
                         )}
                       </div>
                     </label>
+                    {editingUser && user?.role === UserRole.ADMIN && (
+                      <div className="pt-3 border-t border-gray-200 mt-2">
+                        <label className="block text-sm font-medium text-gray-700 mb-1.5">Redefinição de Senha</label>
+                        <button
+                          type="button"
+                          onClick={() => handleResetPassword(editingUser.id)}
+                          className="flex items-center gap-2 px-3.5 py-2 bg-amber-50 text-amber-800 border border-amber-300 rounded-lg hover:bg-amber-100 text-sm font-medium transition-colors cursor-pointer"
+                        >
+                          <Lock className="h-4 w-4 text-amber-600" />
+                          Gerar nova senha temporária
+                        </button>
+                        <p className="text-xs text-gray-500 mt-1.5">
+                          Encerra todas as sessões ativas do usuário e envia uma nova senha temporária diretamente para o e-mail cadastrado acima.
+                        </p>
+                      </div>
+                    )}
                   </>
                 )}
               </div>

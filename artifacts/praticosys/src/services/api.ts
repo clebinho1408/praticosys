@@ -99,7 +99,19 @@ export const api = {
     window.alert(`Usuário criado. Entregue esta senha temporária por um canal privado:\n${temporaryPassword}\nA troca será exigida no primeiro acesso.`);
     return user;
   },
-  updateUser: (id: string, data: Partial<User>) => request<User>('/users', { method: 'PUT', body: JSON.stringify({ id, ...data }) }),
+  updateUser: (id: string, data: Partial<User>) => request<User & { emailSent?: boolean; emailTarget?: string | null; emailMessage?: string }>('/users', { method: 'PUT', body: JSON.stringify({ id, ...data }) }),
+  resetUserPassword: (id: string, password?: string) =>
+    request<{
+      success: boolean;
+      user: User;
+      temporaryPassword: string;
+      emailSent: boolean;
+      emailTarget?: string | null;
+      emailMessage?: string;
+    }>('/users/reset-password', {
+      method: 'POST',
+      body: JSON.stringify({ id, password }),
+    }),
   changeOwnPassword: (password: string, currentPassword?: string) => request<User>('/users/change-own-password', { method: 'POST', body: JSON.stringify({ password, currentPassword, confirmSessionRevocation: true }) }),
   deleteUser: (id: string) => request<void>(`/users?id=${id}`, { method: 'DELETE' }),
 

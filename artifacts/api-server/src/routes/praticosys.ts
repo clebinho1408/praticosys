@@ -35,10 +35,9 @@ import {
   cfcScheduleSlots, pcdScheduleSlots,
 } from "@workspace/db";
 import { eq, and, like, or, inArray, isNotNull, desc, sql } from "drizzle-orm";
-import crypto from "crypto";
-import { createHash } from "crypto";
+import crypto, { createHash } from "crypto";
 import type { Request, Response } from "express";
-import { sendOtpEmail } from "../../../../functions/_resend.js";
+import { sendOtpEmail, sendTemporaryPasswordEmail } from "../../../../functions/_resend.js";
 // The Pages Functions and Express server intentionally share this compatibility
 // layer. It lives outside this package so the production bundle uses the same
 // mapping as the development server.
@@ -442,9 +441,11 @@ router.put("/users", async (req, res) => {
       if (!((existing[0] as any)?.email)) return res.status(400).json({ error: "Verificação em 2 etapas requer e-mail cadastrado." });
     }
     // Se a atualização inclui senha em texto puro, criptografar antes de salvar
+    let rawPasswordForEmail: string | undefined;
     if (Object.hasOwn(updates, 'password')) {
       if (!validPassword(updates.password)) return res.status(400).json({ error: "Informe uma senha de 6 a 72 bytes, não um hash." });
       if (confirmSessionRevocation !== true) return res.status(409).json({ error: "Confirme o encerramento das sessões deste usuário." });
+      rawPasswordForEmail = updates.password;
       updates.password = await hashPassword(updates.password);
       updates.forcePasswordChange = true;
     }
@@ -452,7 +453,78 @@ router.put("/users", async (req, res) => {
       await db.update(users).set(updates).where(eq(users.id, id)).returning();
     if (!item.length) return res.status(404).json({ error: "Usuário não encontrado." });
     const { password: _p, ...safe } = item[0] as any;
-    return res.json(safe);
+
+    let emailDelivery: { ok: boolean; message?: string } | null = null;
+    if (rawPasswordForEmail && safe.email) {
+      const resendApiKey = process.env.RESEND_API_KEY;
+      const resendFromEmail = process.env.RESEND_FROM_EMAIL || "onboarding@resend.dev";
+      if (resendApiKey) {
+        emailDelivery = await sendTemporaryPasswordEmail(
+          resendApiKey,
+          safe.email,
+          safe.name || safe.login,
+          safe.login,
+          rawPasswordForEmail,
+          "PráticoSys",
+          resendFromEmail,
+        );
+      } else {
+        emailDelivery = { ok: false, message: "RESEND_API_KEY não configurada no servidor." };
+      }
+    }
+
+    return res.json({
+      ...safe,
+      emailSent: emailDelivery?.ok ?? false,
+      emailTarget: safe.email || null,
+      emailMessage: emailDelivery?.ok ? undefined : emailDelivery?.message,
+    });
+  } catch (err: any) { return res.status(500).json({ error: err.message }); }
+});
+
+router.post("/users/reset-password", async (req, res) => {
+  if ((req as any).sessionUser?.role !== "ADMIN") return res.status(403).json({ error: "Acesso negado — apenas administradores" });
+  try {
+    const { id, password } = req.body;
+    if (!id) return res.status(400).json({ error: "ID obrigatório" });
+    const [existing] = await db.select().from(users).where(eq(users.id, id)).limit(1);
+    if (!existing) return res.status(404).json({ error: "Usuário não encontrado." });
+
+    const rawPassword = password || crypto.randomUUID();
+    if (!validPassword(rawPassword)) return res.status(400).json({ error: "Senha inválida." });
+
+    const hashedPassword = await hashPassword(rawPassword);
+    const updated = await credentialChange(db, users, id, { password: hashedPassword, forcePasswordChange: true });
+    if (!updated.length) return res.status(404).json({ error: "Usuário não encontrado." });
+    const { password: _p, ...safe } = updated[0] as any;
+
+    let emailDelivery: { ok: boolean; message?: string } | null = null;
+    if (safe.email) {
+      const resendApiKey = process.env.RESEND_API_KEY;
+      const resendFromEmail = process.env.RESEND_FROM_EMAIL || "onboarding@resend.dev";
+      if (resendApiKey) {
+        emailDelivery = await sendTemporaryPasswordEmail(
+          resendApiKey,
+          safe.email,
+          safe.name || safe.login,
+          safe.login,
+          rawPassword,
+          "PráticoSys",
+          resendFromEmail,
+        );
+      } else {
+        emailDelivery = { ok: false, message: "RESEND_API_KEY não configurada no servidor." };
+      }
+    }
+
+    return res.json({
+      success: true,
+      user: safe,
+      temporaryPassword: rawPassword,
+      emailSent: emailDelivery?.ok ?? false,
+      emailTarget: safe.email || null,
+      emailMessage: emailDelivery?.ok ? undefined : emailDelivery?.message,
+    });
   } catch (err: any) { return res.status(500).json({ error: err.message }); }
 });
 router.delete("/users", async (req, res) => {
