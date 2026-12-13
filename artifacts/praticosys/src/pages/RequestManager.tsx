@@ -1167,6 +1167,7 @@ const RequestManager: React.FC<RequestManagerProps> = ({
       result: resultData.result,
       observation: resultData.observation,
       examHistory: updatedHistory,
+      examinerCompleted: true,
     };
 
     // Se voltou para aguardando agendamento, limpa os dados do agendamento anterior

@@ -3,9 +3,13 @@ import assert from 'node:assert/strict';
 import * as schema from '../db/schema.js';
 import { accessPolicy, AccessDenied, sanitizeMutation } from '../functions/_access-policy.js';
 import {
+  buildExaminerResultLaunchUpdate,
   extractExaminerInstructorName,
+  extractExaminerVehiclePlate,
   findMatchingCnhBancaForConfirmedSlot,
+  formatExaminerResultLabel,
   getCnhCandidatesForScheduleAndCategory,
+  getExaminerCandidateResultForSchedule,
   groupExaminerCandidatesByInstructor,
   isCandidateExaminerCompleted,
   maskCpfDisplay,
@@ -41,6 +45,15 @@ test('maskCpfDisplay formats full CPF as ***.123.456-** and preserves pre-masked
   assert.equal(maskCpfDisplay('***.456.789-**'), '***.456.789-**');
   assert.equal(maskCpfDisplay('enc:v1:abc'), '***.***.***-**');
   assert.equal(maskCpfDisplay(''), '-');
+});
+
+test('extractExaminerVehiclePlate extracts single and AB Moto/Carro plates cleanly', () => {
+  assert.equal(extractExaminerVehiclePlate('ABC1D23', 'A'), 'ABC1D23');
+  assert.equal(extractExaminerVehiclePlate('Moto: MOT1234 / Carro: CAR5678', 'A'), 'MOT1234');
+  assert.equal(extractExaminerVehiclePlate('Moto: MOT1234 / Carro: CAR5678', 'B'), 'CAR5678');
+  assert.equal(extractExaminerVehiclePlate('Carro: XYZ9A00', 'B'), 'XYZ9A00');
+  assert.equal(extractExaminerVehiclePlate('A DEFINIR', 'A'), '');
+  assert.equal(extractExaminerVehiclePlate('', 'B'), '');
 });
 
 test('findMatchingCnhBancaForConfirmedSlot matches only schools with cnhBrasilProfile enabled', () => {
@@ -81,9 +94,8 @@ test('findMatchingCnhBancaForConfirmedSlot matches only schools with cnhBrasilPr
   );
 });
 
-test('summarizeExaminerCategoryCounts and groupExaminerCandidatesByInstructor separate Moto/Carro, track independent A/B checkoffs, and count pending vs completed', () => {
+test('summarizeExaminerCategoryCounts and groupExaminerCandidatesByInstructor track results per schedule including history and A/B independence', () => {
   const requests = [
-    // Candidato AB em Moto (realizado) e Carro (aguardando) com instrutores diferentes
     {
       id: 'cand-ab-moto',
       studentName: 'CARLOS SILVA',
@@ -93,8 +105,11 @@ test('summarizeExaminerCategoryCounts and groupExaminerCandidatesByInstructor se
       scheduleId: 'banca-1',
       scheduledCategory: 'A',
       instructor: 'Moto: INSTRUTOR MOTO 1 / Carro: INSTRUTOR CARRO 1',
-      status: 'SCHEDULED',
+      vehiclePlate: 'MOT1111',
+      status: 'DONE',
+      result: 'APTO',
       examinerCompleted: true,
+      examHistory: [{ id: 'h1', scheduleId: 'banca-1', category: 'A', result: 'APTO' }],
     },
     {
       id: 'cand-ab-carro',
@@ -105,6 +120,7 @@ test('summarizeExaminerCategoryCounts and groupExaminerCandidatesByInstructor se
       scheduleId: 'banca-1',
       scheduledCategory: 'B',
       instructor: 'Moto: INSTRUTOR MOTO 1 / Carro: INSTRUTOR CARRO 1',
+      vehiclePlate: 'CAR2222',
       status: 'SCHEDULED',
       examinerCompleted: false,
     },
@@ -121,6 +137,22 @@ test('summarizeExaminerCategoryCounts and groupExaminerCandidatesByInstructor se
       examinerCompleted: false,
     },
     {
+      id: 'cand-reagendado-depois',
+      studentName: 'PEDRO CANCELADO',
+      cpf: '***.777.888-**',
+      modulo: 'CNH_BRASIL',
+      source: 'STUDENT_DIRECT',
+      scheduleId: 'banca-2', // Já foi reagendado para banca-2 depois de CANCELADO em banca-1
+      scheduledCategory: 'B',
+      instructor: 'INSTRUTOR CARRO 1',
+      status: 'SCHEDULED',
+      result: 'CANCELADO',
+      examinerCompleted: false,
+      examHistory: [
+        { id: 'h2', scheduleId: 'banca-1', category: 'B', result: 'CANCELADO', observation: 'Chuva forte' },
+      ],
+    },
+    {
       id: 'cand-cancelled',
       studentName: 'IGNORADO CANCELADO',
       cpf: '***.999.999-**',
@@ -132,33 +164,37 @@ test('summarizeExaminerCategoryCounts and groupExaminerCandidatesByInstructor se
       status: 'CANCELLED',
       examinerCompleted: false,
     },
-    {
-      id: 'cand-other-banca',
-      studentName: 'OUTRA BANCA',
-      modulo: 'CNH_BRASIL',
-      source: 'STUDENT_DIRECT',
-      scheduleId: 'banca-2',
-      scheduledCategory: 'B',
-      instructor: 'INSTRUTOR CARRO 2',
-      status: 'SCHEDULED',
-      examinerCompleted: false,
-    },
   ];
 
-  assert.equal(isCandidateExaminerCompleted(requests[0]), true);
-  assert.equal(isCandidateExaminerCompleted(requests[1]), false);
+  assert.equal(isCandidateExaminerCompleted(requests[0], 'banca-1'), true);
+  assert.equal(isCandidateExaminerCompleted(requests[1], 'banca-1'), false);
+  // Em banca-1, Pedro Cancelado aparece como CANCELADO; em banca-2 (atual) volta a ficar Aguardando!
+  assert.deepEqual(getExaminerCandidateResultForSchedule(requests[3], 'banca-1'), {
+    launched: true,
+    result: 'CANCELADO',
+    reason: 'Chuva forte',
+    legacyCompleted: false,
+  });
+  assert.deepEqual(getExaminerCandidateResultForSchedule(requests[3], 'banca-2'), {
+    launched: false,
+    result: null,
+    reason: '',
+    legacyCompleted: false,
+  });
+  assert.equal(formatExaminerResultLabel('CANCELADO'), 'Cancelado');
   assert.equal(extractExaminerInstructorName(requests[0].instructor, 'A'), 'INSTRUTOR MOTO 1');
   assert.equal(extractExaminerInstructorName(requests[0].instructor, 'B'), 'INSTRUTOR CARRO 1');
 
   const counts = summarizeExaminerCategoryCounts(requests, 'banca-1');
   assert.deepEqual(counts, {
     A: { total: 2, pending: 1, completed: 1 },
-    B: { total: 1, pending: 1, completed: 0 },
+    B: { total: 2, pending: 1, completed: 1 },
   });
 
   const motoGroups = groupExaminerCandidatesByInstructor(
     getCnhCandidatesForScheduleAndCategory(requests, 'banca-1', 'A'),
     'A',
+    'banca-1',
   );
   assert.equal(motoGroups.length, 1);
   assert.equal(motoGroups[0].instructorLabel, 'INSTRUTOR MOTO 1');
@@ -170,14 +206,66 @@ test('summarizeExaminerCategoryCounts and groupExaminerCandidatesByInstructor se
   const carroGroups = groupExaminerCandidatesByInstructor(
     getCnhCandidatesForScheduleAndCategory(requests, 'banca-1', 'B'),
     'B',
+    'banca-1',
   );
   assert.equal(carroGroups.length, 1);
-  assert.equal(carroGroups[0].instructorLabel, 'INSTRUTOR CARRO 1');
   assert.equal(carroGroups[0].pending, 1);
-  assert.equal(carroGroups[0].completed, 0);
+  assert.equal(carroGroups[0].completed, 1);
 });
 
-test('accessPolicy exposes cnhBrasilProfile to EXAMINER on schools and scopes EXAMINER checkoff mutations strictly', async () => {
+test('buildExaminerResultLaunchUpdate transitions APTO to DONE and INAPTO/FALTOU/CANCELADO to WAITING_SCHEDULING with history & reason', () => {
+  const candidate = {
+    id: 'cand-1',
+    studentName: 'MARIA',
+    scheduleId: 'b-1',
+    scheduledCategory: 'B',
+    scheduledDate: '2026-12-15',
+    scheduledTime: '08:00',
+    examHistory: [],
+  };
+  const schedule = { id: 'b-1', code: 'B1010', date: '2026-12-15', time: '08:00' };
+
+  const aptoUpdate = buildExaminerResultLaunchUpdate({
+    candidate,
+    schedule,
+    result: 'APTO',
+    examinerNames: 'EXAMINADOR 1',
+    now: new Date('2026-12-15T08:30:00Z'),
+  });
+  assert.equal(aptoUpdate.status, 'DONE');
+  assert.equal(aptoUpdate.result, 'APTO');
+  assert.equal(aptoUpdate.examinerCompleted, true);
+  assert.equal(aptoUpdate.attendanceConfirmed, false);
+  assert.equal(aptoUpdate.examHistory.length, 1);
+  assert.equal(aptoUpdate.examHistory[0].scheduleId, 'b-1');
+
+  assert.throws(
+    () =>
+      buildExaminerResultLaunchUpdate({
+        candidate,
+        schedule,
+        result: 'CANCELADO',
+        reason: '   ',
+        examinerNames: 'EXAMINADOR 1',
+      }),
+    /motivo/i,
+  );
+
+  const cancelUpdate = buildExaminerResultLaunchUpdate({
+    candidate,
+    schedule,
+    result: 'CANCELADO',
+    reason: 'Veículo sem documentação',
+    examinerNames: 'EXAMINADOR 1',
+    now: new Date('2026-12-15T08:30:00Z'),
+  });
+  assert.equal(cancelUpdate.status, 'WAITING_SCHEDULING');
+  assert.equal(cancelUpdate.result, 'CANCELADO');
+  assert.equal(cancelUpdate.observation, 'Veículo sem documentação');
+  assert.equal(cancelUpdate.examHistory[0].observation, 'Veículo sem documentação');
+});
+
+test('accessPolicy enforces CNH_BRASIL result launch rules for EXAMINER and prevents re-launch/undo', async () => {
   const examiners = [{ id: 'ex-1', name: 'EXAMINADOR 1', categories: ['A', 'B'] }];
   const schools = [
     { id: 'sch-cnh', name: 'CFC CNH', city: 'TIJUCAS', cnhBrasilProfile: true },
@@ -188,7 +276,18 @@ test('accessPolicy exposes cnhBrasilProfile to EXAMINER on schools and scopes EX
     { id: 'banca-other', type: 'COMMON', status: 'CLOSED', date: '2026-12-15', time: '14:00', examinerIds: ['ex-2'] },
   ];
   const cnh = [
-    { id: 'cnh-ok', modulo: 'CNH_BRASIL', examType: 'COMMON', scheduleId: 'banca-ex1', status: 'SCHEDULED', examinerCompleted: false },
+    { id: 'cnh-ok', modulo: 'CNH_BRASIL', examType: 'COMMON', scheduleId: 'banca-ex1', status: 'SCHEDULED', examinerCompleted: false, examHistory: [] },
+    { id: 'cnh-wait-res', modulo: 'CNH_BRASIL', examType: 'COMMON', scheduleId: 'banca-ex1', status: 'WAITING_RESULT', examinerCompleted: false, examHistory: [] },
+    {
+      id: 'cnh-already-done',
+      modulo: 'CNH_BRASIL',
+      examType: 'COMMON',
+      scheduleId: 'banca-ex1',
+      status: 'DONE',
+      result: 'APTO',
+      examinerCompleted: true,
+      examHistory: [{ id: 'h1', scheduleId: 'banca-ex1', result: 'APTO' }],
+    },
     { id: 'cnh-cancelled', modulo: 'CNH_BRASIL', examType: 'COMMON', scheduleId: 'banca-ex1', status: 'CANCELLED', examinerCompleted: false },
     { id: 'cnh-other', modulo: 'CNH_BRASIL', examType: 'COMMON', scheduleId: 'banca-other', status: 'SCHEDULED', examinerCompleted: false },
   ];
@@ -207,34 +306,143 @@ test('accessPolicy exposes cnhBrasilProfile to EXAMINER on schools and scopes EX
   assert.equal(visibleSchools.find((s: any) => s.id === 'sch-cnh')?.cnhBrasilProfile, true);
   assert.equal(visibleSchools.find((s: any) => s.id === 'sch-std')?.cnhBrasilProfile, false);
 
-  // Permitted: marking assigned non-cancelled CNH_BRASIL candidate as completed
-  await policy.authorize('requests', 'PUT', { id: 'cnh-ok', examinerCompleted: true }, {});
-  const cleaned = sanitizeMutation('requests', { id: 'cnh-ok', examinerCompleted: true }, schema);
-  assert.deepEqual(cleaned, { id: 'cnh-ok', examinerCompleted: true });
+  // Permitted: launching APTO during exam (SCHEDULED -> DONE)
+  const aptoPayload = {
+    id: 'cnh-ok',
+    status: 'DONE',
+    result: 'APTO',
+    observation: '',
+    attendanceConfirmed: false,
+    examinerCompleted: true,
+    examHistory: [{ id: 'h-new', scheduleId: 'banca-ex1', result: 'APTO' }],
+  };
+  await policy.authorize('requests', 'PUT', aptoPayload, {});
+  const cleaned = sanitizeMutation('requests', aptoPayload, schema);
+  assert.equal(cleaned.result, 'APTO');
 
-  // Rejected: undo (examinerCompleted: false)
+  // Permitted: launching CANCELADO from WAITING_RESULT -> WAITING_SCHEDULING with reason
+  await policy.authorize(
+    'requests',
+    'PUT',
+    {
+      id: 'cnh-wait-res',
+      status: 'WAITING_SCHEDULING',
+      result: 'CANCELADO',
+      observation: 'Pane mecânica no veículo',
+      attendanceConfirmed: false,
+      examinerCompleted: true,
+      examHistory: [{ id: 'h-cancel', scheduleId: 'banca-ex1', result: 'CANCELADO', observation: 'Pane mecânica no veículo' }],
+    },
+    {},
+  );
+
+  // Rejected: CANCELADO without reason
   await assert.rejects(
-    () => policy.authorize('requests', 'PUT', { id: 'cnh-ok', examinerCompleted: false }, {}),
+    () =>
+      policy.authorize(
+        'requests',
+        'PUT',
+        {
+          id: 'cnh-ok',
+          status: 'WAITING_SCHEDULING',
+          result: 'CANCELADO',
+          observation: '   ',
+          attendanceConfirmed: false,
+          examinerCompleted: true,
+          examHistory: [{ id: 'h-cancel', scheduleId: 'banca-ex1', result: 'CANCELADO' }],
+        },
+        {},
+      ),
     AccessDenied,
   );
-  // Rejected: extra fields
+
+  // Rejected: re-launching result on already finalized candidate
   await assert.rejects(
-    () => policy.authorize('requests', 'PUT', { id: 'cnh-ok', examinerCompleted: true, result: 'APTO' }, {}),
+    () =>
+      policy.authorize(
+        'requests',
+        'PUT',
+        {
+          id: 'cnh-already-done',
+          status: 'WAITING_SCHEDULING',
+          result: 'INAPTO',
+          observation: '',
+          attendanceConfirmed: false,
+          examinerCompleted: true,
+          examHistory: [{ id: 'h1', scheduleId: 'banca-ex1', result: 'APTO' }, { id: 'h2', scheduleId: 'banca-ex1', result: 'INAPTO' }],
+        },
+        {},
+      ),
     AccessDenied,
   );
+
   // Rejected: unassigned banca
   await assert.rejects(
-    () => policy.authorize('requests', 'PUT', { id: 'cnh-other', examinerCompleted: true }, {}),
+    () =>
+      policy.authorize(
+        'requests',
+        'PUT',
+        {
+          id: 'cnh-other',
+          status: 'DONE',
+          result: 'APTO',
+          observation: '',
+          attendanceConfirmed: false,
+          examinerCompleted: true,
+          examHistory: [{ id: 'h-x', scheduleId: 'banca-other', result: 'APTO' }],
+        },
+        {},
+      ),
     AccessDenied,
   );
+
   // Rejected: cancelled candidate
   await assert.rejects(
-    () => policy.authorize('requests', 'PUT', { id: 'cnh-cancelled', examinerCompleted: true }, {}),
+    () =>
+      policy.authorize(
+        'requests',
+        'PUT',
+        {
+          id: 'cnh-cancelled',
+          status: 'DONE',
+          result: 'APTO',
+          observation: '',
+          attendanceConfirmed: false,
+          examinerCompleted: true,
+          examHistory: [{ id: 'h-y', scheduleId: 'banca-ex1', result: 'APTO' }],
+        },
+        {},
+      ),
     AccessDenied,
   );
-  // Rejected: non-CNH module
-  await assert.rejects(
-    () => policy.authorize('requests', 'PUT', { id: 'cfc-req-1', examinerCompleted: true }, {}),
-    AccessDenied,
+
+  // Projection keeps CNH_BRASIL candidate fields (studentName, scheduleId, examHistory, result)
+  // after launching INAPTO/FALTOU/CANCELADO (which returns status to WAITING_SCHEDULING)
+  const projectedAfterInapto = await policy.project(
+    [
+      {
+        id: 'cnh-inapto',
+        modulo: 'CNH_BRASIL',
+        examType: 'COMMON',
+        source: 'STUDENT_DIRECT',
+        schoolId: 'CNH_BRASIL',
+        studentName: 'Lucas Ferreira',
+        cpf: '12345678901',
+        instructor: 'JOAO MOTO',
+        vehiclePlate: 'MOT9B88',
+        scheduleId: 'banca-ex1',
+        status: 'WAITING_SCHEDULING',
+        result: 'INAPTO',
+        examinerCompleted: true,
+        examHistory: [{ id: 'h-inapto', scheduleId: 'banca-ex1', result: 'INAPTO' }],
+      },
+    ],
+    'requests',
   );
+  assert.equal(projectedAfterInapto.length, 1);
+  assert.equal(projectedAfterInapto[0].studentName, 'Lucas Ferreira');
+  assert.equal(projectedAfterInapto[0].scheduleId, 'banca-ex1');
+  assert.equal(projectedAfterInapto[0].result, 'INAPTO');
+  assert.equal(projectedAfterInapto[0].cpf, '***.456.789-**');
+  assert.equal(projectedAfterInapto[0].examHistory?.length, 1);
 });

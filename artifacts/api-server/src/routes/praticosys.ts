@@ -1232,7 +1232,9 @@ router.put("/requests", async (req, res) => {
       try {
         let action: string | null = null;
         const changedFields: string[] = [];
-        if (body.scheduleId && body.status === 'SCHEDULED') {
+        if (role === 'EXAMINER' && body.result) {
+          action = `Resultado lançado: ${body.result}`;
+        } else if (body.scheduleId && body.status === 'SCHEDULED') {
           action = 'Foi adicionado na Banca';
         } else if (body.scheduleId === null && body.status === 'WAITING_SCHEDULING') {
           action = 'Foi excluído da Banca';

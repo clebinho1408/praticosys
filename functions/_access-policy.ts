@@ -228,7 +228,7 @@ export async function accessPolicy(db: any, schema: any, user: any) {
           result.push(pickFields(row, schoolAddressFields));
         }
       } else if (user.role === 'EXAMINER' && ['requests', 'schedule-slots'].includes(route) &&
-        row.status === 'WAITING_SCHEDULING') {
+        row.status === 'WAITING_SCHEDULING' && recordModule(row, route) !== 'CNH_BRASIL') {
         result.push({
           ...pickFields(row, ['id', 'modulo', 'examType', 'schoolId', 'requestType', 'intendedCategory',
             'categoryQuantities', 'observation', 'status', 'attendanceConfirmed', 'createdAt']),
@@ -358,7 +358,7 @@ export async function accessPolicy(db: any, schema: any, user: any) {
       }
       if (user.role === 'EXAMINER') {
         if (method !== 'PUT') throw new AccessDenied();
-        if (body.examinerCompleted !== undefined) {
+        if (body.examinerCompleted !== undefined && body.result === undefined) {
           if (route !== 'requests' || recordModule(current) !== 'CNH_BRASIL') throw new AccessDenied();
           if (body.examinerCompleted !== true) throw new AccessDenied();
           if (current.status === 'CANCELLED') throw new AccessDenied();
@@ -371,10 +371,36 @@ export async function accessPolicy(db: any, schema: any, user: any) {
         }
         if (!(body.registerInterest || body.removeInterest || body.result !== undefined)) throw new AccessDenied();
         const allowed = body.registerInterest || body.removeInterest ? ['id', 'registerInterest', 'removeInterest'] :
-          ['id', 'result', 'examHistory', 'status', 'attendanceConfirmed'];
+          ['id', 'result', 'examHistory', 'status', 'attendanceConfirmed', 'observation', 'examinerCompleted'];
         if (Object.keys(body).some(k => !allowed.includes(k))) throw new AccessDenied();
-        if (body.result !== undefined && current.examinerId !== user.examinerId &&
-          !g.schedules.some((s: any) => s.id === current.scheduleId && s.examinerIds?.includes(user.examinerId))) throw new AccessDenied();
+        if (body.result !== undefined) {
+          if (current.examinerId !== user.examinerId &&
+            !g.schedules.some((s: any) => s.id === current.scheduleId && s.examinerIds?.includes(user.examinerId))) throw new AccessDenied();
+          if (route === 'requests' && recordModule(current) === 'CNH_BRASIL') {
+            if (!['SCHEDULED', 'WAITING_RESULT'].includes(current.status)) {
+              throw new AccessDenied(409, 'Este candidato já possui resultado lançado ou não está disponível para lançamento.');
+            }
+            if (current.scheduleId && Array.isArray(current.examHistory) &&
+              current.examHistory.some((h: any) => h?.scheduleId === current.scheduleId)) {
+              throw new AccessDenied(409, 'Resultado já lançado para esta banca.');
+            }
+            if (!['APTO', 'INAPTO', 'FALTOU', 'CANCELADO'].includes(body.result)) {
+              throw new AccessDenied(400, 'Resultado inválido.');
+            }
+            const expectedStatus = body.result === 'APTO' ? 'DONE' : 'WAITING_SCHEDULING';
+            if (body.status !== expectedStatus) throw new AccessDenied(400, 'Status de resultado inválido.');
+            if (body.examinerCompleted !== undefined && body.examinerCompleted !== true) {
+              throw new AccessDenied(400, 'Não é permitido desfazer o lançamento.');
+            }
+            if (body.result === 'CANCELADO' && (typeof body.observation !== 'string' || !body.observation.trim())) {
+              throw new AccessDenied(400, 'Informe o motivo do cancelamento.');
+            }
+            const prevLen = Array.isArray(current.examHistory) ? current.examHistory.length : 0;
+            if (!Array.isArray(body.examHistory) || body.examHistory.length !== prevLen + 1) {
+              throw new AccessDenied(400, 'Histórico de exame inválido.');
+            }
+          }
+        }
       } else if (user.role === 'SCHOOL') {
         if (method === 'POST') {
           if (next.status !== 'WAITING_SCHEDULING' || next.attendanceConfirmed || next.scheduleId || next.examinerId) throw new AccessDenied();

@@ -314,7 +314,9 @@ export const onRequest: PagesFunction<{ DATABASE_URL: string }> = async ({ reque
 
       if ((record?.modulo ?? newModulo) === 'CNH_BRASIL') {
         let action = 'Foi modificado';
-        if (body.examinerCompleted === true && Object.keys(body).every(k => ['id', 'examinerCompleted'].includes(k))) {
+        if (role === 'EXAMINER' && body.result) {
+          action = `Resultado lançado: ${body.result}`;
+        } else if (body.examinerCompleted === true && Object.keys(body).every(k => ['id', 'examinerCompleted'].includes(k))) {
           action = 'Exame marcado como realizado';
         } else if (body.scheduleId && body.status === 'SCHEDULED') action = 'Foi adicionado na Banca';
         else if (body.scheduleId === null && body.status === 'WAITING_SCHEDULING') action = 'Foi excluído da Banca';

@@ -1,8 +1,28 @@
 // functions/_examiner-cnh-list.ts
 // Regras puras para o modal do Examinador (lista de candidatos CNH do Brasil
-// agrupada por categoria Moto/Carro e por Instrutor, com controle "Realizado").
+// agrupada por categoria Moto/Carro e por Instrutor, com placa e lançamento de resultado).
 
 export type ExaminerCategoryKey = 'A' | 'B';
+export type ExaminerLaunchableResult = 'APTO' | 'INAPTO' | 'FALTOU' | 'CANCELADO';
+
+export const EXAMINER_LAUNCHABLE_RESULTS: readonly ExaminerLaunchableResult[] = [
+  'APTO',
+  'INAPTO',
+  'FALTOU',
+  'CANCELADO',
+];
+
+export interface ExaminerExamHistoryEntryLike {
+  id?: string;
+  date?: string | null;
+  time?: string | null;
+  result?: string | null;
+  category?: string | null;
+  examiners?: string | null;
+  observation?: string | null;
+  scheduleCode?: string | null;
+  scheduleId?: string | null;
+}
 
 export interface ExaminerCnhCandidateLike {
   id: string;
@@ -10,6 +30,7 @@ export interface ExaminerCnhCandidateLike {
   socialName?: string | null;
   cpf?: string | null;
   instructor?: string | null;
+  vehiclePlate?: string | null;
   scheduleId?: string | null;
   scheduledDate?: string | null;
   scheduledTime?: string | null;
@@ -19,6 +40,9 @@ export interface ExaminerCnhCandidateLike {
   schoolId?: string | null;
   modulo?: string | null;
   status?: string | null;
+  result?: string | null;
+  observation?: string | null;
+  examHistory?: ExaminerExamHistoryEntryLike[] | null;
   examinerCompleted?: boolean | null;
 }
 
@@ -68,6 +92,13 @@ export interface ExaminerInstructorCandidateGroup<T extends ExaminerCnhCandidate
   completed: number;
 }
 
+export interface ExaminerCandidateResultResolution {
+  launched: boolean;
+  result: ExaminerLaunchableResult | null;
+  reason: string;
+  legacyCompleted: boolean;
+}
+
 const dateOnly = (value?: string | null): string => String(value ?? '').split('T')[0].trim();
 
 const timeHHmm = (value?: string | null): string => {
@@ -76,6 +107,26 @@ const timeHHmm = (value?: string | null): string => {
   if (!match) return raw;
   return `${match[1].padStart(2, '0')}:${match[2]}`;
 };
+
+const normalizeCategory = (value?: string | null): string =>
+  String(value ?? '').trim().toUpperCase();
+
+export function isExaminerLaunchableResult(value: unknown): value is ExaminerLaunchableResult {
+  return typeof value === 'string' && (EXAMINER_LAUNCHABLE_RESULTS as readonly string[]).includes(value);
+}
+
+export function formatExaminerResultLabel(result: ExaminerLaunchableResult): string {
+  switch (result) {
+    case 'APTO':
+      return 'Apto';
+    case 'INAPTO':
+      return 'Inapto';
+    case 'FALTOU':
+      return 'Faltou';
+    case 'CANCELADO':
+      return 'Cancelado';
+  }
+}
 
 export function maskCpfDisplay(value?: string | null): string {
   const raw = String(value ?? '').trim();
@@ -106,8 +157,77 @@ export function extractExaminerInstructorName(
   return value.replace(category === 'A' ? /^Moto:\s*/i : /^Carro:\s*/i, '').trim();
 }
 
-export function isCandidateExaminerCompleted(candidate: Pick<ExaminerCnhCandidateLike, 'examinerCompleted'>): boolean {
-  return Boolean(candidate?.examinerCompleted);
+export function extractExaminerVehiclePlate(
+  rawPlate: string | null | undefined,
+  category: ExaminerCategoryKey,
+): string {
+  const value = String(rawPlate ?? '').trim();
+  if (!value) return '';
+  let extracted = value;
+  if (/Moto:\s*.*\/\s*Carro:/i.test(value) || value.includes(' / ')) {
+    const parts = value.split(' / ');
+    const targetPrefix = category === 'A' ? /^Moto:\s*/i : /^Carro:\s*/i;
+    const matchedPart = parts.find((p) => targetPrefix.test(p.trim())) ?? parts[category === 'A' ? 0 : 1] ?? '';
+    extracted = matchedPart.replace(targetPrefix, '').trim();
+  } else {
+    extracted = value.replace(category === 'A' ? /^Moto:\s*/i : /^Carro:\s*/i, '').trim();
+  }
+  const upper = extracted.toUpperCase();
+  if (!upper || upper === 'A DEFINIR' || upper === '-') return '';
+  return upper;
+}
+
+export function getExaminerCandidateResultForSchedule(
+  candidate: ExaminerCnhCandidateLike | null | undefined,
+  scheduleId?: string | null,
+): ExaminerCandidateResultResolution {
+  if (!candidate) {
+    return { launched: false, result: null, reason: '', legacyCompleted: false };
+  }
+
+  if (scheduleId && Array.isArray(candidate.examHistory)) {
+    for (let i = candidate.examHistory.length - 1; i >= 0; i -= 1) {
+      const entry = candidate.examHistory[i];
+      if (entry && entry.scheduleId === scheduleId && isExaminerLaunchableResult(entry.result)) {
+        return {
+          launched: true,
+          result: entry.result,
+          reason: String(entry.observation ?? '').trim(),
+          legacyCompleted: false,
+        };
+      }
+    }
+  }
+
+  const sameSchedule = !scheduleId || candidate.scheduleId === scheduleId;
+  const status = String(candidate.status ?? '').trim().toUpperCase();
+  if (
+    sameSchedule &&
+    status !== 'SCHEDULED' &&
+    status !== 'WAITING_RESULT' &&
+    status !== 'CANCELLED' &&
+    isExaminerLaunchableResult(candidate.result)
+  ) {
+    return {
+      launched: true,
+      result: candidate.result,
+      reason: String(candidate.observation ?? '').trim(),
+      legacyCompleted: false,
+    };
+  }
+
+  if (sameSchedule && Boolean(candidate.examinerCompleted)) {
+    return { launched: true, result: null, reason: '', legacyCompleted: true };
+  }
+
+  return { launched: false, result: null, reason: '', legacyCompleted: false };
+}
+
+export function isCandidateExaminerCompleted(
+  candidate: ExaminerCnhCandidateLike | null | undefined,
+  scheduleId?: string | null,
+): boolean {
+  return getExaminerCandidateResultForSchedule(candidate, scheduleId).launched;
 }
 
 export function findMatchingCnhBancaForConfirmedSlot<T extends ExaminerCnhScheduleLike>(
@@ -158,13 +278,26 @@ export function getCnhCandidatesForScheduleAndCategory<T extends ExaminerCnhCand
 ): T[] {
   if (!scheduleId) return [];
   return requests.filter((r) => {
-    if (!r || r.scheduleId !== scheduleId) return false;
-    if (r.status === 'CANCELLED') return false;
+    if (!r) return false;
     if (r.modulo && r.modulo !== 'CNH_BRASIL') return false;
     if (r.schoolId && r.schoolId !== 'CNH_BRASIL') return false;
     if (r.source && r.source !== 'STUDENT_DIRECT') return false;
-    const cat = String(r.scheduledCategory || r.intendedCategory || '').trim().toUpperCase();
-    return cat === category;
+
+    if (r.scheduleId === scheduleId) {
+      if (r.status === 'CANCELLED') return false;
+      const cat = normalizeCategory(r.scheduledCategory || r.intendedCategory);
+      return cat === category;
+    }
+
+    if (Array.isArray(r.examHistory)) {
+      return r.examHistory.some((h) => {
+        if (!h || h.scheduleId !== scheduleId) return false;
+        const histCat = normalizeCategory(h.category || r.scheduledCategory || r.intendedCategory);
+        return histCat === category;
+      });
+    }
+
+    return false;
   });
 }
 
@@ -178,7 +311,7 @@ export function summarizeExaminerCategoryCounts(
   };
   for (const cat of ['A', 'B'] as const) {
     const items = getCnhCandidatesForScheduleAndCategory(requests, scheduleId, cat);
-    const completed = items.filter(isCandidateExaminerCompleted).length;
+    const completed = items.filter((c) => isCandidateExaminerCompleted(c, scheduleId)).length;
     result[cat] = {
       total: items.length,
       completed,
@@ -191,6 +324,7 @@ export function summarizeExaminerCategoryCounts(
 export function groupExaminerCandidatesByInstructor<T extends ExaminerCnhCandidateLike>(
   candidates: T[],
   category: ExaminerCategoryKey,
+  scheduleId?: string | null,
 ): ExaminerInstructorCandidateGroup<T>[] {
   const buckets = new Map<string, T[]>();
 
@@ -215,7 +349,7 @@ export function groupExaminerCandidatesByInstructor<T extends ExaminerCnhCandida
       const nameB = String(b.socialName || b.studentName || '').trim().toUpperCase();
       return nameA.localeCompare(nameB, 'pt-BR');
     });
-    const completed = sortedCandidates.filter(isCandidateExaminerCompleted).length;
+    const completed = sortedCandidates.filter((c) => isCandidateExaminerCompleted(c, scheduleId)).length;
     return {
       instructorKey: key,
       instructorLabel: key,
@@ -225,4 +359,53 @@ export function groupExaminerCandidatesByInstructor<T extends ExaminerCnhCandida
       pending: sortedCandidates.length - completed,
     };
   });
+}
+
+export function buildExaminerResultLaunchUpdate(params: {
+  candidate: ExaminerCnhCandidateLike;
+  schedule?: Pick<ExaminerCnhScheduleLike, 'id' | 'code' | 'date' | 'time'> | null;
+  result: ExaminerLaunchableResult;
+  reason?: string | null;
+  examinerNames?: string | null;
+  now?: Date;
+}) {
+  const { candidate, schedule, result, reason, examinerNames, now = new Date() } = params;
+  const trimmedReason = String(reason ?? '').trim();
+  if (result === 'CANCELADO' && !trimmedReason) {
+    throw new Error('Informe o motivo do cancelamento.');
+  }
+
+  const effectiveScheduleId = schedule?.id ?? candidate.scheduleId ?? undefined;
+  const entryDate =
+    dateOnly(schedule?.date) ||
+    dateOnly(candidate.scheduledDate) ||
+    now.toISOString().split('T')[0];
+  const entryTime =
+    timeHHmm(schedule?.time) ||
+    timeHHmm(candidate.scheduledTime) ||
+    now.toISOString().slice(11, 16);
+
+  const newHistoryEntry: ExaminerExamHistoryEntryLike = {
+    id: `hist_${now.getTime()}`,
+    date: entryDate,
+    time: entryTime,
+    result,
+    category: candidate.scheduledCategory || candidate.intendedCategory || undefined,
+    examiners: String(examinerNames ?? '').trim() || '',
+    observation: result === 'CANCELADO' ? trimmedReason : '',
+    scheduleCode: schedule?.code ?? undefined,
+    scheduleId: effectiveScheduleId,
+  };
+
+  const nextStatus = result === 'APTO' ? 'DONE' : 'WAITING_SCHEDULING';
+  const existingHistory = Array.isArray(candidate.examHistory) ? candidate.examHistory : [];
+
+  return {
+    status: nextStatus,
+    result,
+    observation: result === 'CANCELADO' ? trimmedReason : '',
+    attendanceConfirmed: false,
+    examinerCompleted: true,
+    examHistory: [...existingHistory, newHistoryEntry],
+  };
 }

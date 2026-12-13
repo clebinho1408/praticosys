@@ -25,7 +25,10 @@ import { isDateBlocked, isDateInPast } from '../lib/dateBlocking';
 import { examinerCoversRequest } from '../../../../functions/_cfc-interest';
 import { examinerDateInRange, compareExaminerSchedule } from '../lib/examinerSchedule';
 import { effectiveYards, YARD_TYPE_LABEL } from '../../../../functions/_school-yards';
-import { findMatchingCnhBancaForConfirmedSlot } from '../../../../functions/_examiner-cnh-list';
+import {
+  buildExaminerResultLaunchUpdate,
+  findMatchingCnhBancaForConfirmedSlot,
+} from '../../../../functions/_examiner-cnh-list';
 import { 
   Plus, 
   Filter, 
@@ -4616,10 +4619,32 @@ const CFCSchedulingCenter: React.FC<CFCSchedulingCenterProps> = ({ user }) => {
         scheduleId={cnhStudentsModalContext?.scheduleId ?? null}
         candidates={examinerCnhRequests}
         onClose={() => setCnhStudentsModalContext(null)}
-        onMarkCompleted={async (candidate) => {
-          const updated = await api.markCnhCandidateCompleted(candidate.id);
+        onLaunchResult={async (candidate, result, reason) => {
+          const schedule =
+            examinerSchedules.find(s => s.id === (cnhStudentsModalContext?.scheduleId || candidate.scheduleId)) ?? null;
+          const scheduleExaminerNames = schedule?.examinerIds?.length
+            ? schedule.examinerIds
+                .map(id => examiners.find(ex => ex.id === id)?.name)
+                .filter(Boolean)
+                .join(', ')
+            : '';
+          const payload = buildExaminerResultLaunchUpdate({
+            candidate,
+            schedule,
+            result,
+            reason,
+            examinerNames: scheduleExaminerNames || user.name || '',
+          });
+          const updated = await api.launchCnhCandidateResult(candidate.id, {
+            status: payload.status as 'DONE' | 'WAITING_SCHEDULING',
+            result: payload.result,
+            observation: payload.observation,
+            attendanceConfirmed: payload.attendanceConfirmed,
+            examinerCompleted: payload.examinerCompleted,
+            examHistory: payload.examHistory,
+          });
           setExaminerCnhRequests(prev =>
-            prev.map(r => (r.id === candidate.id ? { ...r, ...updated, examinerCompleted: true } : r)),
+            prev.map(r => (r.id === candidate.id ? { ...r, ...updated } : r)),
           );
           await fetchData(true);
         }}

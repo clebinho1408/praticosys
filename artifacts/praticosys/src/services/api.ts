@@ -241,6 +241,21 @@ export const api = {
       method: 'PUT',
       body: JSON.stringify({ id, examinerCompleted: true }),
     }),
+  launchCnhCandidateResult: (
+    id: string,
+    payload: {
+      status: 'DONE' | 'WAITING_SCHEDULING';
+      result: 'APTO' | 'INAPTO' | 'FALTOU' | 'CANCELADO';
+      observation: string;
+      attendanceConfirmed: boolean;
+      examinerCompleted: boolean;
+      examHistory: any[];
+    },
+  ) =>
+    request<ExamRequest>('/requests', {
+      method: 'PUT',
+      body: JSON.stringify({ id, ...payload }),
+    }),
 
   // --- SCHEDULING HELPERS (convenience wrappers) ---
   assignStudentToSchedule: (requestId: string, scheduleId: string, category: string, currentUpdatedAt?: string, scheduledBy?: string | null) =>
