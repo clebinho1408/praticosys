@@ -9,10 +9,13 @@ import {
   pcdRequests,
   examSchedules,
   examiners,
+  instructors,
+  vehicles,
   systemSettings,
   examLocations,
   cities,
 } from "@workspace/db";
+import { decryptInstructorPiiSafe } from "../../../db/pii-crypto.js";
 // @ts-ignore Shared banca status rule.
 import { calculateBancaStatus } from "../../../functions/_banca-status.js";
 // @ts-ignore Shared banca-close email helper (pdfkit via import dinâmico).
@@ -58,6 +61,21 @@ export async function maybeEmailBancaListOnClose(s: any): Promise<void> {
       }
     }
 
+    const [allInstructors, allVehicles] = await Promise.all([
+      db.select().from(instructors),
+      db.select().from(vehicles),
+    ]);
+    const instructorList = await Promise.all(
+      (allInstructors as any[]).map(async (inst) => {
+        const dec = await decryptInstructorPiiSafe(inst, process.env as any);
+        return {
+          name: dec?.name ?? inst.name,
+          plate: dec?.plate ?? inst.plate,
+          vehicles: (allVehicles as any[]).filter((v) => v.instructorId === inst.id),
+        };
+      }),
+    );
+
     emailedSchedules.add(s.id);
     const result = await sendBancaClosedEmail(
       process.env.RESEND_API_KEY ?? "",
@@ -73,6 +91,7 @@ export async function maybeEmailBancaListOnClose(s: any): Promise<void> {
       },
       withEmail,
       candidates,
+      instructorList,
     );
 
     if (!result.ok) {

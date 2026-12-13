@@ -4,8 +4,8 @@ import React, { useEffect, useState } from 'react';
 import { api } from '../services/api';
 import { specialExamLabel, receiptInstructor } from '../../../../functions/_cnh-exam-modality';
 import { bancaCloseInstant } from '../../../../functions/_banca-status';
-import { formatBancaCandidateName, groupBancaCandidatesByInstructor } from '../../../../functions/_banca-list';
-import { ExamRequest, ExamSchedule, ExamLocation, ExamType, Examiner, ExamStatus, SystemSettings, User, UserRole, BlockedDate, RequestSource, City, DrivingSchool } from '../types';
+import { getBancaCandidateDisplayParts, groupBancaCandidatesByInstructor } from '../../../../functions/_banca-list';
+import { ExamRequest, ExamSchedule, ExamLocation, ExamType, Examiner, ExamStatus, SystemSettings, User, UserRole, BlockedDate, RequestSource, City, DrivingSchool, Instructor } from '../types';
 import { isDateBlocked, isDateInPast } from '../lib/dateBlocking';
 import { cnhBancaSuggestions, type CnhBancaCommitment } from '../lib/cnhBancaRotation';
 import { escapeHtml, serializeSafePrintHtml } from '../utils/htmlEscape';
@@ -184,6 +184,7 @@ interface SchedulingCenterProps {
 const SchedulingCenter: React.FC<SchedulingCenterProps> = ({ type, user }) => {
   const [schedules, setSchedules] = useState<ExamSchedule[]>([]);
   const [examiners, setExaminers] = useState<Examiner[]>([]);
+  const [instructors, setInstructors] = useState<Instructor[]>([]);
   const [settings, setSettings] = useState<SystemSettings | null>(null);
   const [blockedDates, setBlockedDates] = useState<BlockedDate[]>([]);
   const [allRequests, setAllRequests] = useState<ExamRequest[]>([]);
@@ -349,7 +350,7 @@ const SchedulingCenter: React.FC<SchedulingCenterProps> = ({ type, user }) => {
   const refreshData = async (silent = false) => {
     if (!silent) setLoading(true);
     try {
-      const [scheds, exams, sysSettings, requests, blocked, locs, cityList] = await Promise.all([
+      const [scheds, exams, sysSettings, requests, blocked, locs, cityList, instList] = await Promise.all([
         api.getSchedules(), 
         api.getExaminersAsync(), 
         api.getSettings(), 
@@ -357,6 +358,7 @@ const SchedulingCenter: React.FC<SchedulingCenterProps> = ({ type, user }) => {
         api.getBlockedDates(),
         api.getExamLocations().catch(() => [] as ExamLocation[]),
         api.getCities().catch(() => [] as City[]),
+        api.getInstructorsAsync().catch(() => [] as Instructor[]),
       ]);
       let filteredScheds = scheds;
       if (type) filteredScheds = filteredScheds.filter(s => s.type === type);
@@ -367,6 +369,7 @@ const SchedulingCenter: React.FC<SchedulingCenterProps> = ({ type, user }) => {
       setBlockedDates(blocked);
       setExamLocations(locs);
       setCities(cityList);
+      setInstructors(instList);
     } catch (e) {
       console.error(e);
     } finally {
@@ -1559,7 +1562,7 @@ Estamos confirmando sua presença na Prova Prática *(Categoria {CATEGORIA})* [C
                                 const nameB = (b.socialName || b.studentName || '').toUpperCase();
                                 return nameA.localeCompare(nameB, 'pt-BR');
                             });
-                        const instructorGroups = groupBancaCandidatesByInstructor(students, cat);
+                        const instructorGroups = groupBancaCandidatesByInstructor(students, cat, instructors);
                         const canManageThisSchedule = selectedSchedule.status === 'OPEN' || (selectedSchedule.status === 'CLOSED' && canBypassClosingRule);
                         if (students.length === 0 && !canManageThisSchedule) return null;
                         
@@ -1900,13 +1903,20 @@ th{background-color:#e0e0e0;font-weight:bold;text-align:left;font-size:11px;}
                                                         {group.header}
                                                     </td>
                                                 </tr>
-                                                {group.items.map(({ candidate: req, index }) => (
+                                                {group.items.map(({ candidate: req, index }) => {
+                                                    const parts = getBancaCandidateDisplayParts(req, cat, instructors);
+                                                    return (
                                                     <tr key={req.id} className="border-b border-black print:!text-black">
                                                         <td className="px-1 py-[1.5px] text-center font-bold border-r border-black leading-tight" style={{fontSize:'7.5pt'}}>{index + 1}</td>
                                                         <td className="px-1 py-[1.5px] font-bold border-r border-black leading-tight" style={{fontSize:'7.5pt'}}>{req.cpf}</td>
                                                         <td className="px-1 py-[1.5px] border-r border-black leading-tight">
-                                                            <div className="font-bold uppercase truncate" style={{fontSize:'8pt'}}>
-                                                                {formatBancaCandidateName(req, cat)}
+                                                            <div className="uppercase truncate" style={{fontSize:'8pt'}}>
+                                                                <span className="font-bold">{parts.name}</span>
+                                                                {parts.suffix && (
+                                                                    <span className={parts.smallNormal ? 'font-normal text-[6.5pt] ml-1.5' : 'font-bold ml-1'}>
+                                                                        {parts.suffix}
+                                                                    </span>
+                                                                )}
                                                             </div>
                                                         </td>
                                                         <td className="px-1 py-[1.5px] border-r border-black"><div className="w-2.5 h-2.5 border-[1.5px] border-black mx-auto rounded-sm"></div></td>
@@ -1914,7 +1924,8 @@ th{background-color:#e0e0e0;font-weight:bold;text-align:left;font-size:11px;}
                                                         <td className="px-1 py-[1.5px] border-r border-black"><div className="w-2.5 h-2.5 border-[1.5px] border-black mx-auto rounded-sm"></div></td>
                                                         <td className="px-1 py-[1.5px] border-black"></td>
                                                     </tr>
-                                                ))}
+                                                    );
+                                                })}
                                             </React.Fragment>
                                         ))}
                                     </tbody>

@@ -13,10 +13,12 @@
 //  - Assinatura do examinador (linha de 100 mm) após 25 mm da última tabela.
 //  - Rodapé fixo com linha de 2 pt e IMPRESSÃO em America/Sao_Paulo.
 //  - Cabeçalho institucional e cabeçalho de tabela repetidos nas páginas extras.
-import { decryptFieldSafe } from "../db/pii-crypto.js";
+import { decryptRequestPiiSafe } from "../db/pii-crypto.js";
 import {
   formatBancaCandidateName,
+  getBancaCandidateDisplayParts,
   groupBancaCandidatesByInstructor,
+  type BancaListInstructor,
 } from "./_banca-list.js";
 
 export interface BancaCloseScheduleInfo {
@@ -54,8 +56,12 @@ export type BancaEmailResult =
 const MM = 72 / 25.4; // 1 mm em pontos
 
 const BLACK = "#000000";
-const CATEGORY_COLOR = "#253140";
-const SUBTITLE_GRAY = "#404040";
+const DETRAN_RED = "#dc2626";
+
+const fmtDateShort = (dateStr: string): string => {
+  const [y, m, d] = String(dateStr).split("T")[0].split("-");
+  return y && m && d ? `${d}/${m}` : String(dateStr);
+};
 
 const fmtDate = (dateStr: string): string => {
   const [y, m, d] = String(dateStr).split("T")[0].split("-");
@@ -68,7 +74,7 @@ const weekdayLabel = (dateStr: string): string => {
   const date = new Date(`${clean}T12:00:00`);
   if (Number.isNaN(date.getTime())) return "";
   try {
-    return new Intl.DateTimeFormat("pt-BR", { weekday: "long" }).format(date);
+    return new Intl.DateTimeFormat("pt-BR", { weekday: "long" }).format(date).toUpperCase();
   } catch {
     return "";
   }
@@ -92,10 +98,15 @@ const printStamp = (): string => {
   }
 };
 
-/** CPF com 11 dígitos, sem pontuação, preservando zeros à esquerda. */
-const cpfDigits = (value: unknown): string => {
-  const digits = String(value ?? "").replace(/\D/g, "");
-  return digits ? digits.padStart(11, "0") : "-";
+/** CPF formatado (000.000.000-00), idêntico à exibição na impressão da banca. */
+const formatCpfPrint = (value: unknown): string => {
+  const raw = String(value ?? "").trim();
+  if (!raw) return "-";
+  const digits = raw.replace(/\D/g, "");
+  if (digits.length === 11) {
+    return `${digits.slice(0, 3)}.${digits.slice(3, 6)}.${digits.slice(6, 9)}-${digits.slice(9, 11)}`;
+  }
+  return raw;
 };
 
 const escHtml = (s: unknown): string =>
@@ -154,6 +165,7 @@ export async function buildBancaPdf(
   schedule: BancaCloseScheduleInfo,
   examiners: BancaCloseExaminer[],
   candidates: BancaCloseCandidate[],
+  instructors: BancaListInstructor[] = [],
 ): Promise<Buffer> {
   const PDFDocument = await loadPdfkit();
   const doc = new PDFDocument({
@@ -213,7 +225,7 @@ export async function buildBancaPdf(
   /** Cabeçalho institucional; retorna o y logo abaixo da linha de 2 pt. */
   const drawHeader = (): number => {
     const topY = M;
-    const logoH = 38;
+    const logoH = 44;
     let logoW = 0;
 
     if (logoImg) {
@@ -221,14 +233,25 @@ export async function buildBancaPdf(
       const maxW = 130;
       if (naturalW > maxW) {
         logoW = maxW;
-        doc.image(logoImg, M, topY + 4, { width: logoW });
+        doc.image(logoImg, M, topY + 2, { width: logoW });
       } else {
         logoW = naturalW;
-        doc.image(logoImg, M, topY + 4, { height: logoH });
+        doc.image(logoImg, M, topY + 2, { height: logoH });
       }
+    } else {
+      logoW = 44;
+      doc.save();
+      doc.rect(M, topY + 2, logoW, logoW).fill(DETRAN_RED);
+      doc.font("Helvetica-Bold").fontSize(8).fillColor(BLACK)
+        .text("DETRAN", M, topY + 2 + (logoW - 8) / 2, {
+          width: logoW,
+          align: "center",
+          lineBreak: false,
+        });
+      doc.restore();
     }
 
-    const tx = M + (logoW > 0 ? logoW + 12 : 0);
+    const tx = M + logoW + 14;
     const tw = PW - M - tx;
     // Títulos sempre em UMA única linha: reduz a fonte até caber (nunca quebra "CNH").
     const size1 = fitSize(doc, title1, "Helvetica-Bold", 15, 8, tw);
@@ -239,76 +262,134 @@ export async function buildBancaPdf(
     doc.font("Helvetica-Bold").fontSize(size2).fillColor(BLACK)
       .text(title2, tx, topY + 24, { width: tw, align: "left", lineBreak: false });
 
-    const lineY = topY + 50;
+    const lineY = topY + 52;
     doc.lineWidth(2).strokeColor(BLACK).moveTo(M, lineY).lineTo(PW - M, lineY).stroke();
     return lineY + 2;
   };
 
-  /** Faixa BANCA / DATA / HORA / EXAMINADORES + linha de fechamento. */
+  /** Faixa BANCA / DATA / HORA (esquerda) + EXAMINADORES (direita) + linha de fechamento. */
   const drawBancaInfo = (y: number): number => {
-    const size = 10.5;
-    const fields = [
-      { label: "BANCA: ", value: schedule.code ?? "-", w: CW * 0.16 },
-      { label: "DATA: ", value: `${fmtDate(schedule.date)}${wd ? ` (${wd})` : ""}`, w: CW * 0.30 },
-      { label: "HORA: ", value: schedule.time, w: CW * 0.14 },
-      { label: "EXAMINADORES: ", value: examiners.map(e => e.name).join(", ") || "-", w: CW * 0.40 },
-    ];
+    const leftItems: Array<{ label: string; value: string }> = [];
+    if (schedule.code) {
+      leftItems.push({ label: "BANCA:", value: String(schedule.code).toUpperCase() });
+    }
+    leftItems.push({
+      label: "DATA:",
+      value: `${fmtDateShort(schedule.date)}${wd ? ` (${wd})` : ""}`,
+    });
+    leftItems.push({ label: "HORA:", value: String(schedule.time ?? "").toUpperCase() });
+
+    const rightItem = {
+      label: "EXAMINADORES:",
+      value: examiners.map(e => e.name.toUpperCase()).join(", "),
+    };
+
+    const measureItem = (item: { label: string; value: string }, fontSize: number): number => {
+      doc.font("Helvetica-Bold").fontSize(fontSize);
+      const lw = doc.widthOfString(item.label) * 1.12 + 4;
+      doc.font("Helvetica").fontSize(fontSize);
+      const vw = item.value ? doc.widthOfString(item.value) * 1.08 : 0;
+      return lw + vw;
+    };
+
+    let size = 10.5;
+    const gap = 14;
+    while (size > 7) {
+      const leftW = leftItems.reduce((acc, it) => acc + measureItem(it, size), 0)
+        + Math.max(0, leftItems.length - 1) * gap;
+      const rightW = measureItem(rightItem, size);
+      if (leftW + rightW + 12 <= CW) break;
+      size -= 0.5;
+    }
 
     const ty = y + 4;
     let x = M;
-    for (const f of fields) {
+    for (const item of leftItems) {
       doc.font("Helvetica-Bold").fontSize(size).fillColor(BLACK)
-        .text(f.label, x, ty, { lineBreak: false });
-      const labelW = doc.widthOfString(f.label);
+        .text(item.label, x, ty, { lineBreak: false });
+      const lw = doc.widthOfString(item.label) * 1.12 + 4;
+      if (item.value) {
+        doc.font("Helvetica").fontSize(size).fillColor(BLACK)
+          .text(item.value, x + lw, ty, { lineBreak: false });
+        x += lw + doc.widthOfString(item.value) * 1.08 + gap;
+      } else {
+        x += lw + gap;
+      }
+    }
+
+    const minRightX = x - gap + 10;
+    const maxRightW = Math.max(60, PW - M - minRightX);
+    doc.font("Helvetica-Bold").fontSize(size);
+    const exLabelW = doc.widthOfString(rightItem.label) * 1.12 + 4;
+    const exValMaxW = Math.max(10, (maxRightW - exLabelW) / 1.08);
+    const fittedExValue = rightItem.value
+      ? fit(doc, rightItem.value, "Helvetica", size, exValMaxW)
+      : "";
+    doc.font("Helvetica").fontSize(size);
+    const exValW = fittedExValue ? doc.widthOfString(fittedExValue) * 1.08 : 0;
+    const rightStartX = Math.max(minRightX, PW - M - (exLabelW + exValW));
+
+    doc.font("Helvetica-Bold").fontSize(size).fillColor(BLACK)
+      .text(rightItem.label, rightStartX, ty, { lineBreak: false });
+    if (fittedExValue) {
       doc.font("Helvetica").fontSize(size).fillColor(BLACK)
-        .text(f.value, x + labelW, ty, { width: Math.max(10, f.w - labelW), lineBreak: false });
-      x += f.w;
+        .text(fittedExValue, rightStartX + exLabelW, ty, { lineBreak: false });
     }
 
     const lineY = ty + 15;
     doc.lineWidth(2).strokeColor(BLACK).moveTo(M, lineY).lineTo(PW - M, lineY).stroke();
-    return lineY + 2;
+    return lineY + 4;
   };
 
   const drawCategoryTitle = (y: number, label: string): number => {
-    doc.font("Helvetica-Bold").fontSize(10.5).fillColor(CATEGORY_COLOR)
-      .text(label, M, y + 6, { lineBreak: false });
-    const lineY = y + 20;
+    doc.font("Helvetica-Bold").fontSize(10.5).fillColor(BLACK)
+      .text(label, M, y + 4, { lineBreak: false });
+    const lineY = y + 18;
     doc.lineWidth(1).strokeColor(BLACK).moveTo(M, lineY).lineTo(PW - M, lineY).stroke();
-    doc.fillColor(BLACK);
-    return lineY + 3;
+    return lineY + 5;
   };
 
-  // Larguras conforme especificação (somam 100% da largura útil).
-  const widths = [0.04, 0.15, 0.40, 0.075, 0.075, 0.075, 0.185].map(p => CW * p);
+  // Proporções idênticas à tabela de impressão da banca (somam 100% da largura útil).
+  const widths = [0.045, 0.15, 0.395, 0.075, 0.075, 0.075, 0.185].map(p => CW * p);
   const labels = ["#", "CPF", "NOME DO CANDIDATO", "FALT.", "APTO", "INAP.", "OBS."];
-  const centers = [true, false, false, true, true, true, false];
+  const centers = [true, false, false, true, true, true, true];
+  const headerSizes = [7.5, 7.5, 7.5, 7, 7, 7, 7.5];
 
   const drawTableHeader = (y: number): number => {
     const h = 14;
     let x = M;
+    doc.save();
     doc.lineWidth(1).strokeColor(BLACK);
     for (let i = 0; i < widths.length; i++) {
       doc.rect(x, y, widths[i], h).stroke();
-      doc.font("Helvetica-Bold").fontSize(6.5).fillColor(BLACK)
-        .text(labels[i], x + 2, y + 4.5, {
+      const fs = headerSizes[i];
+      doc.font("Helvetica-Bold").fontSize(fs).fillColor(BLACK)
+        .text(labels[i], x + 2, y + (h - fs) / 2 + 0.5, {
           width: widths[i] - 4,
           align: centers[i] ? "center" : "left",
           lineBreak: false,
         });
       x += widths[i];
     }
+    // Borda externa reforçada (equivalente a border-2 border-black)
+    doc.lineWidth(1.5).strokeColor(BLACK).rect(M, y, CW, h).stroke();
+    doc.restore();
     return y + h;
   };
 
-  const ROW_H = 5.2 * MM; // ~5,2 mm (linha única mais compacta)
-  const SUBHEADER_H = 13; // ~4,6 mm (faixa do instrutor | placa)
-  const BOX = 2.5 * MM; // ~2,5 mm
+  const ROW_H = 5.0 * MM; // ~5,0 mm (linha única compacta)
+  const SUBHEADER_H = 13.5; // ~4,7 mm (faixa do instrutor | placa)
+  const BOX = 2.6 * MM; // ~2,6 mm (equivalente a w-2.5 h-2.5)
 
   const drawInstructorHeader = (y: number, header: string): number => {
     doc.save();
-    doc.rect(M, y, CW, SUBHEADER_H).fillAndStroke("#f3f4f6", BLACK);
     doc.lineWidth(1).strokeColor(BLACK);
+    doc.rect(M, y, CW, SUBHEADER_H).fillAndStroke("#f3f4f6", BLACK);
+    // Reforça laterais para acompanhar o border-2 do tbody
+    doc.lineWidth(1.5).strokeColor(BLACK)
+      .moveTo(M, y).lineTo(M, y + SUBHEADER_H)
+      .moveTo(M + CW, y).lineTo(M + CW, y + SUBHEADER_H)
+      .stroke();
     const labelSize = fitSize(doc, header, "Helvetica-Bold", 7.5, 5.5, CW - 8);
     doc.font("Helvetica-Bold").fontSize(labelSize).fillColor(BLACK)
       .text(fit(doc, header, "Helvetica-Bold", labelSize, CW - 8), M + 4, y + (SUBHEADER_H - labelSize) / 2 + 0.5, {
@@ -319,8 +400,9 @@ export async function buildBancaPdf(
     return y + SUBHEADER_H;
   };
 
-  const drawRow = (y: number, c: BancaCloseCandidate, index: number, category: string): void => {
+  const drawRow = (y: number, c: BancaCloseCandidate, index: number, category: string, isLastInSection = false): void => {
     const x0 = M;
+    doc.save();
     doc.lineWidth(1).strokeColor(BLACK);
 
     // Bordas de todas as células
@@ -332,37 +414,75 @@ export async function buildBancaPdf(
 
     // #
     doc.font("Helvetica-Bold").fontSize(7.5).fillColor(BLACK)
-      .text(String(index + 1), x0, y + (ROW_H - 7.5) / 2, {
+      .text(String(index + 1), x0, y + (ROW_H - 7.5) / 2 + 0.5, {
         width: widths[0], align: "center", lineBreak: false,
       });
 
     // CPF
     const cpfX = x0 + widths[0];
-    doc.font("Helvetica-Bold").fontSize(7.5)
-      .text(cpfDigits(c.cpf), cpfX + 2, y + (ROW_H - 7.5) / 2, {
-        width: widths[1] - 4, lineBreak: false,
+    doc.font("Helvetica-Bold").fontSize(7.5).fillColor(BLACK)
+      .text(formatCpfPrint(c.cpf), cpfX + 3, y + (ROW_H - 7.5) / 2 + 0.5, {
+        width: widths[1] - 6, lineBreak: false,
       });
 
-    // Nome do candidato em linha única (com " | SDC" ao lado quando aplicável)
+    // Nome do candidato em linha única (com sufixo SDC / PLACA ao lado quando aplicável)
     const nameX = cpfX + widths[1];
-    const nameW = widths[2] - 4;
-    const candidateLabel = formatBancaCandidateName(c, category);
-    const nameSize = fitSize(doc, candidateLabel, "Helvetica-Bold", 8, 6, nameW);
-    const nameText = fit(doc, candidateLabel, "Helvetica-Bold", nameSize, nameW);
-    doc.font("Helvetica-Bold").fontSize(nameSize).fillColor(BLACK)
-      .text(nameText, nameX + 2, y + (ROW_H - nameSize) / 2, { width: nameW, lineBreak: false });
+    const nameW = widths[2] - 6;
+    const parts = getBancaCandidateDisplayParts(c, category, instructors);
+    if (parts.suffix && parts.smallNormal) {
+      let nameSize = 8;
+      let suffixSize = 6.5;
+      while (nameSize > 6) {
+        suffixSize = Math.max(5.2, nameSize - 1.5);
+        doc.font("Helvetica-Bold").fontSize(nameSize);
+        const nw = doc.widthOfString(parts.name) * 1.12;
+        doc.font("Helvetica").fontSize(suffixSize);
+        const sw = doc.widthOfString(parts.suffix) * 1.1;
+        if (nw + 6 + sw <= nameW) break;
+        nameSize -= 0.5;
+      }
+      suffixSize = Math.max(5.2, nameSize - 1.5);
+      doc.font("Helvetica").fontSize(suffixSize);
+      const sw = doc.widthOfString(parts.suffix) * 1.1;
+      const maxNameOnlyW = Math.max(20, (nameW - sw - 6) / 1.12);
+      const fittedName = fit(doc, parts.name, "Helvetica-Bold", nameSize, maxNameOnlyW);
+      doc.font("Helvetica-Bold").fontSize(nameSize).fillColor(BLACK)
+        .text(fittedName, nameX + 3, y + (ROW_H - nameSize) / 2 + 0.5, {
+          width: maxNameOnlyW,
+          lineBreak: false,
+        });
+      const renderedNameW = doc.widthOfString(fittedName) * 1.12;
+      doc.font("Helvetica").fontSize(suffixSize).fillColor(BLACK)
+        .text(parts.suffix, nameX + 3 + renderedNameW + 6, y + (ROW_H - suffixSize) / 2 + 0.8, {
+          width: Math.max(10, nameW - renderedNameW - 6),
+          lineBreak: false,
+        });
+    } else {
+      const candidateLabel = formatBancaCandidateName(c, category, instructors);
+      const nameSize = fitSize(doc, candidateLabel, "Helvetica-Bold", 8, 6, nameW);
+      const nameText = fit(doc, candidateLabel, "Helvetica-Bold", nameSize, nameW);
+      doc.font("Helvetica-Bold").fontSize(nameSize).fillColor(BLACK)
+        .text(nameText, nameX + 3, y + (ROW_H - nameSize) / 2 + 0.5, { width: nameW, lineBreak: false });
+    }
 
     // Quadradinhos de marcação (FALT. / APTO / INAP.)
     for (let i = 3; i <= 5; i++) {
       const cellX = x0 + widths.slice(0, i).reduce((a, b) => a + b, 0);
       const cx = cellX + (widths[i] - BOX) / 2;
       const cy = y + (ROW_H - BOX) / 2;
-      doc.save();
-      doc.lineWidth(0.8).strokeColor(BLACK);
-      doc.roundedRect(cx, cy, BOX, BOX, 1).stroke();
-      doc.restore();
+      doc.lineWidth(1.1).strokeColor(BLACK);
+      doc.roundedRect(cx, cy, BOX, BOX, 1.5).stroke();
     }
 
+    // Reforça laterais (e base na última linha) para acompanhar o border-2 do tbody
+    doc.lineWidth(1.5).strokeColor(BLACK)
+      .moveTo(x0, y).lineTo(x0, y + ROW_H)
+      .moveTo(x0 + CW, y).lineTo(x0 + CW, y + ROW_H);
+    if (isLastInSection) {
+      doc.moveTo(x0, y + ROW_H).lineTo(x0 + CW, y + ROW_H);
+    }
+    doc.stroke();
+    doc.restore();
     // OBS. permanece vazia para anotação manual.
   };
 
@@ -388,13 +508,14 @@ export async function buildBancaPdf(
 
   for (const category of categories) {
     const list = candidates.filter(c => candidateCategory(c) === category);
-    const groups = groupBancaCandidatesByInstructor(list, category);
+    const groups = groupBancaCandidatesByInstructor(list, category, instructors);
     // Evita título isolado no fim da página (título + cabeçalho + subgrupo + 1 linha).
     if (y + 23 + 14 + SUBHEADER_H + ROW_H > BODY_BOTTOM) y = newPage();
 
-    y = drawCategoryTitle(y, `Categoria ${category} — ${list.length} candidato(s)`);
+    y = drawCategoryTitle(y, `Categoria ${category}`);
     y = drawTableHeader(y);
 
+    const totalInCategory = list.length;
     for (const group of groups) {
       if (y + SUBHEADER_H + ROW_H > BODY_BOTTOM) {
         y = newPage();
@@ -408,7 +529,7 @@ export async function buildBancaPdf(
           y = drawTableHeader(y); // repete o cabeçalho da tabela
           y = drawInstructorHeader(y, group.header); // repete o instrutor atual
         }
-        drawRow(y, candidate, index, category);
+        drawRow(y, candidate, index, category, index === totalInCategory - 1);
         y += ROW_H;
       }
     }
@@ -418,21 +539,25 @@ export async function buildBancaPdf(
   // ── Assinatura(s) do examinador: 25 mm após a última tabela ──
   const signGap = 25 * MM;
   const perSignature = 46;
-  const needed = signGap + perSignature * Math.max(1, examiners.length);
+  const signers: Array<BancaCloseExaminer | null> = examiners.length > 0 ? examiners : [null];
+  const needed = signGap + perSignature * signers.length;
   if (y + needed > BODY_BOTTOM) y = newPage();
   y += signGap;
 
-  const signW = 100 * MM; // 100 mm
+  const signW = 100 * MM; // 100 mm (equivalente a w-96)
   const signX = M + (CW - signW) / 2;
-  const signers = examiners.length > 0 ? examiners : [];
   signers.forEach((ex, idx) => {
     const ly = y + idx * perSignature;
-    doc.lineWidth(2).strokeColor(BLACK).moveTo(signX, ly).lineTo(signX + signW, ly).stroke();
-    const label = (ex.registrationNumber ? `${ex.registrationNumber} - ${ex.name}` : ex.name).toUpperCase();
-    doc.font("Helvetica-Bold").fontSize(9).fillColor(BLACK)
-      .text(label, signX, ly + 5, { width: signW, align: "center", lineBreak: false });
-    doc.font("Helvetica-Bold").fontSize(6)
-      .text("ASSINATURA DO EXAMINADOR", signX, ly + 18, {
+    doc.lineWidth(1.5).strokeColor(BLACK).moveTo(signX, ly).lineTo(signX + signW, ly).stroke();
+    let nextLabelY = ly + 4;
+    if (ex) {
+      const label = (ex.registrationNumber ? `${ex.registrationNumber} - ${ex.name}` : ex.name).toUpperCase();
+      doc.font("Helvetica-Bold").fontSize(9).fillColor(BLACK)
+        .text(label, signX, nextLabelY, { width: signW, align: "center", lineBreak: false });
+      nextLabelY += 13;
+    }
+    doc.font("Helvetica-Bold").fontSize(6).fillColor(BLACK)
+      .text("ASSINATURA DO EXAMINADOR", signX, nextLabelY, {
         width: signW,
         align: "center",
         characterSpacing: 0.8,
@@ -509,6 +634,7 @@ export async function sendBancaClosedEmail(
   schedule: BancaCloseScheduleInfo,
   examiners: BancaCloseExaminer[],
   candidates: BancaCloseCandidate[],
+  instructors: BancaListInstructor[] = [],
 ): Promise<BancaEmailResult> {
   if (!apiKey) return { ok: false, message: "RESEND_API_KEY não configurada." };
   const uniqueTo = [...new Set(examiners.map(e => e.email.trim()).filter(Boolean))];
@@ -516,14 +642,11 @@ export async function sendBancaClosedEmail(
 
   const subject = `[PráticoSys] Lista de Candidatos — Banca ${schedule.code ?? "-"}`;
 
-  // Os CPFs estão criptografados no banco (enc:v1:...); descriptografa antes do PDF/HTML.
+  // Os dados sensíveis estão criptografados no banco (enc:v1:...); descriptografa antes do PDF/HTML.
   let plainCandidates: BancaCloseCandidate[];
   try {
     plainCandidates = await Promise.all(
-      candidates.map(async (c) => ({
-        ...c,
-        cpf: await decryptFieldSafe(c.cpf, process.env as any),
-      })),
+      candidates.map((c) => decryptRequestPiiSafe(c as any, process.env as any)),
     );
   } catch {
     plainCandidates = candidates;
@@ -531,7 +654,7 @@ export async function sendBancaClosedEmail(
 
   let pdf: Buffer | null = null;
   try {
-    pdf = await buildBancaPdf(schedule, examiners, plainCandidates);
+    pdf = await buildBancaPdf(schedule, examiners, plainCandidates, instructors);
   } catch (cause) {
     console.error("[banca-email] Falha ao gerar PDF; enviando e-mail sem anexo", {
       error: cause instanceof Error ? cause.message : "unknown",

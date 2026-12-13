@@ -12,6 +12,24 @@ export interface BancaListCandidateLike {
   semDuploComando?: boolean | null;
 }
 
+export interface BancaListInstructorVehicle {
+  type?: string | null;
+  plate?: string | null;
+  active?: boolean | null;
+}
+
+export interface BancaListInstructor {
+  name?: string | null;
+  plate?: string | null;
+  vehicles?: BancaListInstructorVehicle[] | null;
+}
+
+export interface BancaCandidateDisplayParts {
+  name: string;
+  suffix: string;
+  smallNormal: boolean;
+}
+
 export interface BancaInstructorGroup<T extends BancaListCandidateLike> {
   header: string;
   items: Array<{
@@ -35,24 +53,75 @@ function extractCategoryField(
   return value;
 }
 
+/**
+ * Retorna true quando a placa informada no candidato não consta no cadastro
+ * de veículos do instrutor para a respectiva categoria (A = MOTO, B = CAR).
+ */
+export function isCandidatePlateUnregistered(
+  candidate: Pick<BancaListCandidateLike, 'instructor' | 'vehiclePlate' | 'scheduledCategory' | 'intendedCategory'>,
+  category?: string | null,
+  instructors?: BancaListInstructor[] | null,
+): boolean {
+  const cat = String(
+    category || candidate.scheduledCategory || candidate.intendedCategory || '',
+  )
+    .trim()
+    .toUpperCase();
+  const instrName = extractCategoryField(candidate.instructor, cat).trim();
+  const plate = extractCategoryField(candidate.vehiclePlate, cat).trim().toUpperCase();
+
+  if (!plate || plate === 'A DEFINIR') return false;
+  if (!instrName || instrName.toUpperCase() === 'A DEFINIR') return false;
+  if (!instructors || instructors.length === 0) return false;
+
+  const matchedInstructor = instructors.find(
+    (item) => String(item?.name ?? '').trim().toUpperCase() === instrName.toUpperCase(),
+  );
+  if (!matchedInstructor) return false;
+
+  const expectedType = cat === 'A' ? 'MOTO' : cat === 'B' ? 'CAR' : null;
+  const vehicles = matchedInstructor.vehicles ?? [];
+  if (vehicles.length > 0) {
+    return !vehicles.some(
+      (v) =>
+        (!expectedType || String(v.type ?? '').trim().toUpperCase() === expectedType) &&
+        String(v.plate ?? '').trim().toUpperCase() === plate,
+    );
+  }
+
+  if (matchedInstructor.plate) {
+    return String(matchedInstructor.plate).trim().toUpperCase() !== plate;
+  }
+
+  return true;
+}
+
 export function formatBancaInstructorHeader(
   instructor?: string | null,
   vehiclePlate?: string | null,
   category?: string | null,
+  instructors?: BancaListInstructor[] | null,
 ): string {
   const instr = extractCategoryField(instructor, category).toUpperCase();
   const plate = extractCategoryField(vehiclePlate, category).toUpperCase();
-  if (instr && plate) return `${instr} | ${plate}`;
-  if (instr) return instr;
-  if (plate) return plate;
+  const unregistered = isCandidatePlateUnregistered(
+    { instructor, vehiclePlate, scheduledCategory: category },
+    category,
+    instructors,
+  );
+
+  if (instr && plate && !unregistered) return `INSTRUTOR: ${instr} | ${plate}`;
+  if (instr) return `INSTRUTOR: ${instr}`;
+  if (plate && !unregistered) return `INSTRUTOR: ${plate}`;
   return 'SEM INSTRUTOR DEFINIDO';
 }
 
-export function formatBancaCandidateName(
+export function getBancaCandidateDisplayParts(
   candidate: BancaListCandidateLike,
   category?: string | null,
-): string {
-  const baseName = String(candidate.socialName || candidate.studentName || '-')
+  instructors?: BancaListInstructor[] | null,
+): BancaCandidateDisplayParts {
+  const name = String(candidate.socialName || candidate.studentName || '-')
     .trim()
     .toUpperCase();
   const cat = String(
@@ -60,15 +129,38 @@ export function formatBancaCandidateName(
   )
     .trim()
     .toUpperCase();
-  if (candidate.semDuploComando && cat.includes('B')) {
-    return `${baseName} | SDC`;
+  const plate = extractCategoryField(candidate.vehiclePlate, cat).trim().toUpperCase();
+  const unregistered = isCandidatePlateUnregistered(candidate, cat, instructors);
+  const isSdc = Boolean(candidate.semDuploComando) && cat.includes('B');
+
+  if (unregistered && plate && plate !== 'A DEFINIR') {
+    return {
+      name,
+      suffix: isSdc ? `SDC - PLACA: ${plate}` : `PLACA: ${plate}`,
+      smallNormal: true,
+    };
   }
-  return baseName;
+
+  if (isSdc) {
+    return { name, suffix: '| SDC', smallNormal: false };
+  }
+
+  return { name, suffix: '', smallNormal: false };
+}
+
+export function formatBancaCandidateName(
+  candidate: BancaListCandidateLike,
+  category?: string | null,
+  instructors?: BancaListInstructor[] | null,
+): string {
+  const parts = getBancaCandidateDisplayParts(candidate, category, instructors);
+  return parts.suffix ? `${parts.name} ${parts.suffix}` : parts.name;
 }
 
 export function groupBancaCandidatesByInstructor<T extends BancaListCandidateLike>(
   candidates: T[],
   category?: string | null,
+  instructors?: BancaListInstructor[] | null,
 ): BancaInstructorGroup<T>[] {
   const buckets = new Map<string, T[]>();
   for (const candidate of candidates) {
@@ -76,6 +168,7 @@ export function groupBancaCandidatesByInstructor<T extends BancaListCandidateLik
       candidate.instructor,
       candidate.vehiclePlate,
       category,
+      instructors,
     );
     const list = buckets.get(header);
     if (list) list.push(candidate);
@@ -83,8 +176,8 @@ export function groupBancaCandidatesByInstructor<T extends BancaListCandidateLik
   }
 
   const sortedHeaders = [...buckets.keys()].sort((a, b) => {
-    const aEmpty = a === 'SEM INSTRUTOR DEFINIDO' || a.startsWith('A DEFINIR');
-    const bEmpty = b === 'SEM INSTRUTOR DEFINIDO' || b.startsWith('A DEFINIR');
+    const aEmpty = a === 'SEM INSTRUTOR DEFINIDO' || a.startsWith('INSTRUTOR: A DEFINIR');
+    const bEmpty = b === 'SEM INSTRUTOR DEFINIDO' || b.startsWith('INSTRUTOR: A DEFINIR');
     if (aEmpty !== bEmpty) return aEmpty ? 1 : -1;
     return a.localeCompare(b, 'pt-BR');
   });
