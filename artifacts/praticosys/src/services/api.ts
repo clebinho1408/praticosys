@@ -105,6 +105,7 @@ export const api = {
 
   // --- SETTINGS ---
   getSettings: () => request<SystemSettings>('/settings'),
+  getAccessLogs: () => request<any[]>('/access-logs'),
   lookupCpf: (cpf: string, signal?: AbortSignal) => request<{ name: string }>('/cpf-lookup', {
     method: 'POST', body: JSON.stringify({ cpf, module: 'CNH_BRASIL' }), signal,
   }),

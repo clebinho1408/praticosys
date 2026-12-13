@@ -27,7 +27,27 @@ const Settings: React.FC<{ user: User }> = ({ user }) => {
   const [saving, setSaving] = useState(false);
   const [successMsg, setSuccessMsg] = useState('');
   const [activeTab, setActiveTab] = useState<TabType>('GENERAL');
-  const [activeSubTabGeneral, setActiveSubTabGeneral] = useState<'AGENCY_DATA' | 'CITIES' | 'RESTRICTIONS' | 'BLOCKED_DATES'>('AGENCY_DATA');
+  const [activeSubTabGeneral, setActiveSubTabGeneral] = useState<'AGENCY_DATA' | 'CITIES' | 'RESTRICTIONS' | 'BLOCKED_DATES' | 'ACCESS_LOGS'>('AGENCY_DATA');
+  const [accessLogs, setAccessLogs] = useState<any[]>([]);
+  const [accessLogsLoading, setAccessLogsLoading] = useState(false);
+
+  const loadAccessLogs = async () => {
+    setAccessLogsLoading(true);
+    try {
+      const data = await api.getAccessLogs();
+      setAccessLogs(Array.isArray(data) ? data : []);
+    } catch (err) {
+      console.error('Error loading access logs:', err);
+    } finally {
+      setAccessLogsLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    if (activeTab === 'GENERAL' && activeSubTabGeneral === 'ACCESS_LOGS') {
+      loadAccessLogs();
+    }
+  }, [activeTab, activeSubTabGeneral]);
 
   const [activeSubTabCFC, setActiveSubTabCFC] = useState<'COMMUNICATION' | 'ESCALA_PADRAO_PCD' | 'ESCALA_PADRAO_CNH_BRASIL'>('COMMUNICATION');
   const [activeSubTabCNH, setActiveSubTabCNH] = useState<'COMMUNICATION' | 'LOCAIS' | 'LOGS' | 'ANO_FABRICACAO' | 'AUTOFILL'>('LOCAIS');
@@ -606,6 +626,7 @@ const Settings: React.FC<{ user: User }> = ({ user }) => {
                         <button type="button" onClick={() => setActiveSubTabGeneral('CITIES')} className={`px-4 py-2 text-sm font-bold transition-colors whitespace-nowrap ${activeSubTabGeneral === 'CITIES' ? 'border-b-2 border-blue-600 text-blue-600' : 'text-gray-500 hover:text-gray-700'}`}>CIDADES</button>
                         <button type="button" onClick={() => setActiveSubTabGeneral('RESTRICTIONS')} className={`px-4 py-2 text-sm font-bold transition-colors whitespace-nowrap ${activeSubTabGeneral === 'RESTRICTIONS' ? 'border-b-2 border-blue-600 text-blue-600' : 'text-gray-500 hover:text-gray-700'}`}>RESTRIÇÕES</button>
                         <button type="button" onClick={() => setActiveSubTabGeneral('BLOCKED_DATES')} className={`px-4 py-2 text-sm font-bold transition-colors whitespace-nowrap ${activeSubTabGeneral === 'BLOCKED_DATES' ? 'border-b-2 border-blue-600 text-blue-600' : 'text-gray-500 hover:text-gray-700'}`}>BLOQUEIO DE DATAS</button>
+                        <button type="button" onClick={() => setActiveSubTabGeneral('ACCESS_LOGS')} className={`px-4 py-2 text-sm font-bold transition-colors whitespace-nowrap ${activeSubTabGeneral === 'ACCESS_LOGS' ? 'border-b-2 border-blue-600 text-blue-600' : 'text-gray-500 hover:text-gray-700'}`}>LOGS DE ACESSO</button>
                     </div>
 
                     {activeSubTabGeneral === 'AGENCY_DATA' && (
@@ -903,6 +924,68 @@ const Settings: React.FC<{ user: User }> = ({ user }) => {
                                         </tbody>
                                     </table>
                                 </div>
+                            </div>
+                        </div>
+                    )}
+
+                    {activeSubTabGeneral === 'ACCESS_LOGS' && (
+                        <div className="space-y-6 animate-fadeIn">
+                            <div className="flex justify-between items-center">
+                                <div>
+                                    <h3 className="text-lg font-bold text-gray-800">Logs de Acesso (Últimos 30 Dias)</h3>
+                                    <p className="text-xs text-gray-500">Histórico de conexões e sessões ativas ou expiradas no sistema.</p>
+                                </div>
+                                <button 
+                                    type="button" 
+                                    onClick={loadAccessLogs} 
+                                    className="px-3 py-1.5 text-xs font-bold bg-gray-100 hover:bg-gray-200 rounded-md text-gray-700 flex items-center gap-1.5"
+                                >
+                                    <RefreshCw className={`h-3.5 w-3.5 ${accessLogsLoading ? 'animate-spin' : ''}`} /> Atualizar
+                                </button>
+                            </div>
+
+                            <div className="border rounded-lg overflow-hidden bg-white shadow-sm">
+                                <table className="w-full text-sm">
+                                    <thead className="bg-gray-50 border-b">
+                                        <tr>
+                                            <th className="px-4 py-3 text-left font-bold text-gray-600">Usuário</th>
+                                            <th className="px-4 py-3 text-left font-bold text-gray-600">Login / Perfil</th>
+                                            <th className="px-4 py-3 text-left font-bold text-gray-600">Data e Horário de Acesso</th>
+                                            <th className="px-4 py-3 text-center font-bold text-gray-600">Status</th>
+                                        </tr>
+                                    </thead>
+                                    <tbody className="divide-y">
+                                        {accessLogs.map((log: any) => (
+                                            <tr key={log.session_id} className="hover:bg-gray-50">
+                                                <td className="px-4 py-3 font-bold text-gray-900">{log.user_name || '-'}</td>
+                                                <td className="px-4 py-3 text-gray-600">
+                                                    <div>{log.user_login}</div>
+                                                    <span className="text-[10px] font-bold text-blue-600 bg-blue-50 px-1.5 py-0.5 rounded">{log.user_role}</span>
+                                                </td>
+                                                <td className="px-4 py-3 text-gray-600">
+                                                    {log.login_at ? new Date(log.login_at).toLocaleString('pt-BR') : '-'}
+                                                </td>
+                                                <td className="px-4 py-3 text-center">
+                                                    {log.status === 'Conectado' ? (
+                                                        <span className="bg-green-100 text-green-800 px-2.5 py-1 rounded-full text-xs font-bold uppercase">Conectado</span>
+                                                    ) : (
+                                                        <span className="bg-gray-100 text-gray-600 px-2.5 py-1 rounded-full text-xs font-bold uppercase">Desconectado</span>
+                                                    )}
+                                                </td>
+                                            </tr>
+                                        ))}
+                                        {accessLogs.length === 0 && !accessLogsLoading && (
+                                            <tr>
+                                                <td colSpan={4} className="px-4 py-12 text-center text-gray-400 italic">Nenhum registro de acesso nos últimos 30 dias.</td>
+                                            </tr>
+                                        )}
+                                        {accessLogsLoading && (
+                                            <tr>
+                                                <td colSpan={4} className="px-4 py-12 text-center text-gray-400 italic">Carregando logs de acesso...</td>
+                                            </tr>
+                                        )}
+                                    </tbody>
+                                </table>
                             </div>
                         </div>
                     )}
