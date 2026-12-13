@@ -3,6 +3,7 @@ import { HashRouter as Router, Routes, Route, Navigate } from 'react-router-dom'
 import { UserRole, OperatorModule } from './types';
 import Layout from './components/Layout';
 import { useAuthSession } from './services/useAuthSession';
+import { ErrorBoundary } from './components/ErrorBoundary';
 
 // Pages — carregadas sob demanda (code splitting por rota).
 // Só a página visitada é baixada, em vez do app inteiro no primeiro acesso.
@@ -69,9 +70,10 @@ const App: React.FC = () => {
   const entryPath = auth.isAuthenticated && auth.user ? '/admin' : '/login';
 
   return (
-    <Router future={{ v7_startTransition: true, v7_relativeSplatPath: true }}>
-      <Suspense fallback={<PageFallback />}>
-        <Routes>
+    <ErrorBoundary>
+      <Router future={{ v7_startTransition: true, v7_relativeSplatPath: true }}>
+        <Suspense fallback={<PageFallback />}>
+          <Routes>
           {/* Installed shortcuts can reopen at the root or a saved login URL. */}
           <Route path="/" element={<Navigate to={entryPath} replace />} />
 
@@ -206,6 +208,7 @@ const App: React.FC = () => {
         </Routes>
       </Suspense>
     </Router>
+  </ErrorBoundary>
   );
 };
 
