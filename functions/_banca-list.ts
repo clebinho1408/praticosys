@@ -54,6 +54,23 @@ function extractCategoryField(
 }
 
 /**
+ * Extrai a placa vinculada ao candidato para a categoria especificada (A = Moto, B = Carro).
+ * Retorna '-' quando não houver placa informada.
+ */
+export function getBancaCandidatePlate(
+  candidate: Pick<BancaListCandidateLike, 'vehiclePlate' | 'scheduledCategory' | 'intendedCategory'>,
+  category?: string | null,
+): string {
+  const cat = String(
+    category || candidate.scheduledCategory || candidate.intendedCategory || '',
+  )
+    .trim()
+    .toUpperCase();
+  const plate = extractCategoryField(candidate.vehiclePlate, cat).trim().toUpperCase();
+  return plate || '-';
+}
+
+/**
  * Retorna true quando a placa informada no candidato não consta no cadastro
  * de veículos do instrutor para a respectiva categoria (A = MOTO, B = CAR).
  */
@@ -98,28 +115,19 @@ export function isCandidatePlateUnregistered(
 
 export function formatBancaInstructorHeader(
   instructor?: string | null,
-  vehiclePlate?: string | null,
+  _vehiclePlate?: string | null,
   category?: string | null,
-  instructors?: BancaListInstructor[] | null,
+  _instructors?: BancaListInstructor[] | null,
 ): string {
   const instr = extractCategoryField(instructor, category).toUpperCase();
-  const plate = extractCategoryField(vehiclePlate, category).toUpperCase();
-  const unregistered = isCandidatePlateUnregistered(
-    { instructor, vehiclePlate, scheduledCategory: category },
-    category,
-    instructors,
-  );
-
-  if (instr && plate && !unregistered) return `INSTRUTOR: ${instr} | ${plate}`;
   if (instr) return `INSTRUTOR: ${instr}`;
-  if (plate && !unregistered) return `INSTRUTOR: ${plate}`;
   return 'SEM INSTRUTOR DEFINIDO';
 }
 
 export function getBancaCandidateDisplayParts(
   candidate: BancaListCandidateLike,
   category?: string | null,
-  instructors?: BancaListInstructor[] | null,
+  _instructors?: BancaListInstructor[] | null,
 ): BancaCandidateDisplayParts {
   const name = String(candidate.socialName || candidate.studentName || '-')
     .trim()
@@ -129,17 +137,7 @@ export function getBancaCandidateDisplayParts(
   )
     .trim()
     .toUpperCase();
-  const plate = extractCategoryField(candidate.vehiclePlate, cat).trim().toUpperCase();
-  const unregistered = isCandidatePlateUnregistered(candidate, cat, instructors);
   const isSdc = Boolean(candidate.semDuploComando) && cat.includes('B');
-
-  if (unregistered && plate && plate !== 'A DEFINIR') {
-    return {
-      name,
-      suffix: isSdc ? `SDC - PLACA: ${plate}` : `PLACA: ${plate}`,
-      smallNormal: true,
-    };
-  }
 
   if (isSdc) {
     return { name, suffix: '| SDC', smallNormal: false };

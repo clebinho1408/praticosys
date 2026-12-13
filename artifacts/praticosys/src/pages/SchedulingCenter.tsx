@@ -4,7 +4,11 @@ import React, { useEffect, useState } from 'react';
 import { api } from '../services/api';
 import { specialExamLabel, receiptInstructor } from '../../../../functions/_cnh-exam-modality';
 import { bancaCloseInstant } from '../../../../functions/_banca-status';
-import { getBancaCandidateDisplayParts, groupBancaCandidatesByInstructor } from '../../../../functions/_banca-list';
+import {
+  getBancaCandidateDisplayParts,
+  getBancaCandidatePlate,
+  groupBancaCandidatesByInstructor,
+} from '../../../../functions/_banca-list';
 import { ExamRequest, ExamSchedule, ExamLocation, ExamType, Examiner, ExamStatus, SystemSettings, User, UserRole, BlockedDate, RequestSource, City, DrivingSchool, Instructor } from '../types';
 import { isDateBlocked, isDateInPast } from '../lib/dateBlocking';
 import { cnhBancaSuggestions, type CnhBancaCommitment } from '../lib/cnhBancaRotation';
@@ -1883,46 +1887,47 @@ th{background-color:#e0e0e0;font-weight:bold;text-align:left;font-size:11px;}
                                 </div>
 
                                 {/* TABELA ORIGINAL (Apenas Impressão - COM as colunas de marcação) */}
-                                <table className="hidden print:table w-full text-left border-collapse table-fixed" style={{fontSize:'8pt', lineHeight:'1.05'}}>
+                                <table className="hidden print:table w-full text-left border-collapse table-fixed" style={{fontSize:'8pt', lineHeight:'1.0'}}>
                                     <thead className="border-2 border-black">
                                         <tr className="bg-white text-black font-bold border-b-2 border-black">
-                                            <th className="px-1 py-0.5 w-[22px] text-center border-r border-black uppercase" style={{fontSize:'7.5pt'}}>#</th>
-                                            <th className="px-1 py-0.5 w-[82px] border-r border-black uppercase" style={{fontSize:'7.5pt'}}>CPF</th>
-                                            <th className="px-1 py-0.5 w-[220px] border-r border-black uppercase" style={{fontSize:'7.5pt'}}>Nome do Candidato</th>
-                                            <th className="px-1 py-0.5 w-[42px] text-center border-r border-black uppercase" style={{fontSize:'7pt'}}>Falt.</th>
-                                            <th className="px-1 py-0.5 w-[42px] text-center border-r border-black uppercase" style={{fontSize:'7pt'}}>Apto</th>
-                                            <th className="px-1 py-0.5 w-[42px] text-center border-r border-black uppercase" style={{fontSize:'7pt'}}>Inap.</th>
-                                            <th className="px-1 py-0.5 border-black uppercase text-center" style={{fontSize:'7.5pt', width:'18%'}}>OBS.</th>
+                                            <th className="px-1 py-0.5 text-center border-r border-black uppercase" style={{fontSize:'7.5pt', width:'4.5%'}}>#</th>
+                                            <th className="px-1 py-0.5 border-r border-black uppercase" style={{fontSize:'7.5pt', width:'12%'}}>CPF</th>
+                                            <th className="px-1 py-0.5 border-r border-black uppercase" style={{fontSize:'7.5pt', width:'39.5%'}}>Nome do Candidato</th>
+                                            <th className="px-1 py-0.5 text-center border-r border-black uppercase" style={{fontSize:'7.5pt', width:'10.5%'}}>Placa</th>
+                                            <th className="px-1 py-0.5 text-center border-r border-black uppercase" style={{fontSize:'7pt', width:'7%'}}>Apto</th>
+                                            <th className="px-1 py-0.5 text-center border-r border-black uppercase" style={{fontSize:'7pt', width:'7%'}}>Inap.</th>
+                                            <th className="px-1 py-0.5 border-black uppercase text-center" style={{fontSize:'7.5pt', width:'19.5%'}}>OBS.</th>
                                         </tr>
                                     </thead>
                                     <tbody className="divide-y divide-black border-2 border-black">
                                         {instructorGroups.map(group => (
                                             <React.Fragment key={group.header}>
                                                 <tr className="bg-gray-100 border-b border-black print:!text-black">
-                                                    <td colSpan={7} className="px-1.5 py-0.5 font-bold uppercase border-black" style={{fontSize:'7.5pt', lineHeight:'1.1'}}>
+                                                    <td colSpan={7} className="px-1.5 py-[1px] font-bold uppercase border-black" style={{fontSize:'7.5pt', lineHeight:'1.05'}}>
                                                         {group.header}
                                                     </td>
                                                 </tr>
                                                 {group.items.map(({ candidate: req, index }) => {
                                                     const parts = getBancaCandidateDisplayParts(req, cat, instructors);
+                                                    const candidatePlate = getBancaCandidatePlate(req, cat);
                                                     return (
                                                     <tr key={req.id} className="border-b border-black print:!text-black">
-                                                        <td className="px-1 py-[1.5px] text-center font-bold border-r border-black leading-tight" style={{fontSize:'7.5pt'}}>{index + 1}</td>
-                                                        <td className="px-1 py-[1.5px] font-bold border-r border-black leading-tight" style={{fontSize:'7.5pt'}}>{req.cpf}</td>
-                                                        <td className="px-1 py-[1.5px] border-r border-black leading-tight">
+                                                        <td className="px-1 py-[0.5px] text-center font-bold border-r border-black leading-none tabular-nums" style={{fontSize:'7.5pt'}}>{index + 1}</td>
+                                                        <td className="px-1 py-[0.5px] font-bold border-r border-black leading-none tabular-nums whitespace-nowrap" style={{fontSize:'7.5pt'}}>{req.cpf}</td>
+                                                        <td className="px-1 py-[0.5px] border-r border-black leading-none">
                                                             <div className="uppercase truncate" style={{fontSize:'8pt'}}>
                                                                 <span className="font-bold">{parts.name}</span>
                                                                 {parts.suffix && (
-                                                                    <span className={parts.smallNormal ? 'font-normal text-[6.5pt] ml-1.5' : 'font-bold ml-1'}>
+                                                                    <span className="font-bold ml-1">
                                                                         {parts.suffix}
                                                                     </span>
                                                                 )}
                                                             </div>
                                                         </td>
-                                                        <td className="px-1 py-[1.5px] border-r border-black"><div className="w-2.5 h-2.5 border-[1.5px] border-black mx-auto rounded-sm"></div></td>
-                                                        <td className="px-1 py-[1.5px] border-r border-black"><div className="w-2.5 h-2.5 border-[1.5px] border-black mx-auto rounded-sm"></div></td>
-                                                        <td className="px-1 py-[1.5px] border-r border-black"><div className="w-2.5 h-2.5 border-[1.5px] border-black mx-auto rounded-sm"></div></td>
-                                                        <td className="px-1 py-[1.5px] border-black"></td>
+                                                        <td className="px-1 py-[0.5px] text-center font-bold border-r border-black leading-none uppercase tabular-nums whitespace-nowrap" style={{fontSize:'7.5pt'}}>{candidatePlate}</td>
+                                                        <td className="px-1 py-[0.5px] border-r border-black"><div className="w-[9px] h-[9px] border-[1.5px] border-black mx-auto rounded-[1px]"></div></td>
+                                                        <td className="px-1 py-[0.5px] border-r border-black"><div className="w-[9px] h-[9px] border-[1.5px] border-black mx-auto rounded-[1px]"></div></td>
+                                                        <td className="px-1 py-[0.5px] border-black"></td>
                                                     </tr>
                                                     );
                                                 })}

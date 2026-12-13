@@ -7,16 +7,16 @@
 //  - Cabeçalho: logomarca à esquerda + 2 linhas (15 pt / 18 pt, negrito, caixa alta)
 //    e linha horizontal de 2 pt.
 //  - Faixa BANCA / DATA / HORA / EXAMINADORES (10,5 pt, rótulos em negrito) + linha.
-//  - Tabelas por categoria (# 4%, CPF 15%, NOME 40%, FALT. 7,5%, APTO 7,5%,
-//    INAP. 7,5%, OBS. 18,5%), bordas pretas contínuas, sem zebrado.
-//  - Quadradinhos 2,5 × 2,5 mm para marcação manual; OBS. vazia.
+//  - Tabelas por categoria (# 4,5%, CPF 12%, NOME 39,5%, PLACA 10,5%, APTO 7%,
+//    INAP. 7%, OBS. 19,5%), bordas pretas contínuas, sem zebrado.
+//  - Quadradinhos 2,4 × 2,4 mm para marcação manual (APTO/INAP.); OBS. vazia.
 //  - Assinatura do examinador (linha de 100 mm) após 25 mm da última tabela.
 //  - Rodapé fixo com linha de 2 pt e IMPRESSÃO em America/Sao_Paulo.
 //  - Cabeçalho institucional e cabeçalho de tabela repetidos nas páginas extras.
 import { decryptRequestPiiSafe } from "../db/pii-crypto.js";
 import {
   formatBancaCandidateName,
-  getBancaCandidateDisplayParts,
+  getBancaCandidatePlate,
   groupBancaCandidatesByInstructor,
   type BancaListInstructor,
 } from "./_banca-list.js";
@@ -350,13 +350,13 @@ export async function buildBancaPdf(
   };
 
   // Proporções idênticas à tabela de impressão da banca (somam 100% da largura útil).
-  const widths = [0.045, 0.15, 0.395, 0.075, 0.075, 0.075, 0.185].map(p => CW * p);
-  const labels = ["#", "CPF", "NOME DO CANDIDATO", "FALT.", "APTO", "INAP.", "OBS."];
+  const widths = [0.045, 0.12, 0.395, 0.105, 0.07, 0.07, 0.195].map(p => CW * p);
+  const labels = ["#", "CPF", "NOME DO CANDIDATO", "PLACA", "APTO", "INAP.", "OBS."];
   const centers = [true, false, false, true, true, true, true];
-  const headerSizes = [7.5, 7.5, 7.5, 7, 7, 7, 7.5];
+  const headerSizes = [7.5, 7.5, 7.5, 7.5, 7, 7, 7.5];
 
   const drawTableHeader = (y: number): number => {
-    const h = 14;
+    const h = 13.5;
     let x = M;
     doc.save();
     doc.lineWidth(1).strokeColor(BLACK);
@@ -377,9 +377,9 @@ export async function buildBancaPdf(
     return y + h;
   };
 
-  const ROW_H = 5.0 * MM; // ~5,0 mm (linha única compacta)
-  const SUBHEADER_H = 13.5; // ~4,7 mm (faixa do instrutor | placa)
-  const BOX = 2.6 * MM; // ~2,6 mm (equivalente a w-2.5 h-2.5)
+  const ROW_H = 4.3 * MM; // ~4,3 mm (linha única compacta)
+  const SUBHEADER_H = 12.0; // ~4,2 mm (faixa do instrutor)
+  const BOX = 2.4 * MM; // ~2,4 mm (equivalente a w-[9px] h-[9px])
 
   const drawInstructorHeader = (y: number, header: string): number => {
     doc.save();
@@ -420,58 +420,42 @@ export async function buildBancaPdf(
 
     // CPF
     const cpfX = x0 + widths[0];
-    doc.font("Helvetica-Bold").fontSize(7.5).fillColor(BLACK)
-      .text(formatCpfPrint(c.cpf), cpfX + 3, y + (ROW_H - 7.5) / 2 + 0.5, {
+    const cpfText = formatCpfPrint(c.cpf);
+    const cpfSize = fitSize(doc, cpfText, "Helvetica-Bold", 7.5, 6, widths[1] - 6);
+    doc.font("Helvetica-Bold").fontSize(cpfSize).fillColor(BLACK)
+      .text(fit(doc, cpfText, "Helvetica-Bold", cpfSize, widths[1] - 6), cpfX + 3, y + (ROW_H - cpfSize) / 2 + 0.5, {
         width: widths[1] - 6, lineBreak: false,
       });
 
-    // Nome do candidato em linha única (com sufixo SDC / PLACA ao lado quando aplicável)
+    // Nome do candidato em linha única (apenas nome + '| SDC' quando aplicável)
     const nameX = cpfX + widths[1];
     const nameW = widths[2] - 6;
-    const parts = getBancaCandidateDisplayParts(c, category, instructors);
-    if (parts.suffix && parts.smallNormal) {
-      let nameSize = 8;
-      let suffixSize = 6.5;
-      while (nameSize > 6) {
-        suffixSize = Math.max(5.2, nameSize - 1.5);
-        doc.font("Helvetica-Bold").fontSize(nameSize);
-        const nw = doc.widthOfString(parts.name) * 1.12;
-        doc.font("Helvetica").fontSize(suffixSize);
-        const sw = doc.widthOfString(parts.suffix) * 1.1;
-        if (nw + 6 + sw <= nameW) break;
-        nameSize -= 0.5;
-      }
-      suffixSize = Math.max(5.2, nameSize - 1.5);
-      doc.font("Helvetica").fontSize(suffixSize);
-      const sw = doc.widthOfString(parts.suffix) * 1.1;
-      const maxNameOnlyW = Math.max(20, (nameW - sw - 6) / 1.12);
-      const fittedName = fit(doc, parts.name, "Helvetica-Bold", nameSize, maxNameOnlyW);
-      doc.font("Helvetica-Bold").fontSize(nameSize).fillColor(BLACK)
-        .text(fittedName, nameX + 3, y + (ROW_H - nameSize) / 2 + 0.5, {
-          width: maxNameOnlyW,
-          lineBreak: false,
-        });
-      const renderedNameW = doc.widthOfString(fittedName) * 1.12;
-      doc.font("Helvetica").fontSize(suffixSize).fillColor(BLACK)
-        .text(parts.suffix, nameX + 3 + renderedNameW + 6, y + (ROW_H - suffixSize) / 2 + 0.8, {
-          width: Math.max(10, nameW - renderedNameW - 6),
-          lineBreak: false,
-        });
-    } else {
-      const candidateLabel = formatBancaCandidateName(c, category, instructors);
-      const nameSize = fitSize(doc, candidateLabel, "Helvetica-Bold", 8, 6, nameW);
-      const nameText = fit(doc, candidateLabel, "Helvetica-Bold", nameSize, nameW);
-      doc.font("Helvetica-Bold").fontSize(nameSize).fillColor(BLACK)
-        .text(nameText, nameX + 3, y + (ROW_H - nameSize) / 2 + 0.5, { width: nameW, lineBreak: false });
-    }
+    const candidateLabel = formatBancaCandidateName(c, category, instructors);
+    const nameSize = fitSize(doc, candidateLabel, "Helvetica-Bold", 8, 6, nameW);
+    const nameText = fit(doc, candidateLabel, "Helvetica-Bold", nameSize, nameW);
+    doc.font("Helvetica-Bold").fontSize(nameSize).fillColor(BLACK)
+      .text(nameText, nameX + 3, y + (ROW_H - nameSize) / 2 + 0.5, { width: nameW, lineBreak: false });
 
-    // Quadradinhos de marcação (FALT. / APTO / INAP.)
-    for (let i = 3; i <= 5; i++) {
+    // PLACA vinculada ao candidato
+    const plateX = nameX + widths[2];
+    const plateW = widths[3] - 4;
+    const plateValue = getBancaCandidatePlate(c, category);
+    const plateSize = fitSize(doc, plateValue, "Helvetica-Bold", 7.5, 5.5, plateW);
+    const plateText = fit(doc, plateValue, "Helvetica-Bold", plateSize, plateW);
+    doc.font("Helvetica-Bold").fontSize(plateSize).fillColor(BLACK)
+      .text(plateText, plateX + 2, y + (ROW_H - plateSize) / 2 + 0.5, {
+        width: plateW,
+        align: "center",
+        lineBreak: false,
+      });
+
+    // Quadradinhos de marcação (APTO / INAP.)
+    for (let i = 4; i <= 5; i++) {
       const cellX = x0 + widths.slice(0, i).reduce((a, b) => a + b, 0);
       const cx = cellX + (widths[i] - BOX) / 2;
       const cy = y + (ROW_H - BOX) / 2;
       doc.lineWidth(1.1).strokeColor(BLACK);
-      doc.roundedRect(cx, cy, BOX, BOX, 1.5).stroke();
+      doc.roundedRect(cx, cy, BOX, BOX, 0.8).stroke();
     }
 
     // Reforça laterais (e base na última linha) para acompanhar o border-2 do tbody

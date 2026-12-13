@@ -4,6 +4,7 @@ import {
   formatBancaCandidateName,
   formatBancaInstructorHeader,
   getBancaCandidateDisplayParts,
+  getBancaCandidatePlate,
   groupBancaCandidatesByInstructor,
   type BancaListInstructor,
 } from '../functions/_banca-list';
@@ -25,34 +26,57 @@ const sampleInstructors: BancaListInstructor[] = [
   },
 ];
 
-test('formatBancaInstructorHeader prefixes INSTRUTOR:, keeps registered plate, and omits unregistered plate from header', () => {
+test('formatBancaInstructorHeader prefixes INSTRUTOR: with full name only (never plate)', () => {
   assert.equal(
     formatBancaInstructorHeader('joao da silva', 'abc1d23', 'B'),
-    'INSTRUTOR: JOAO DA SILVA | ABC1D23',
+    'INSTRUTOR: JOAO DA SILVA',
   );
   assert.equal(
     formatBancaInstructorHeader('Moto: CARLOS MOTO / Carro: MARIA CARRO', 'Moto: MOT1A11 / Carro: CAR2B22', 'B'),
-    'INSTRUTOR: MARIA CARRO | CAR2B22',
+    'INSTRUTOR: MARIA CARRO',
   );
   assert.equal(
     formatBancaInstructorHeader('Moto: CARLOS MOTO / Carro: MARIA CARRO', 'Moto: MOT1A11 / Carro: CAR2B22', 'A'),
-    'INSTRUTOR: CARLOS MOTO | MOT1A11',
+    'INSTRUTOR: CARLOS MOTO',
   );
   assert.equal(
     formatBancaInstructorHeader('JOAO INSTRUTOR', 'AAA1A11', 'B', sampleInstructors),
-    'INSTRUTOR: JOAO INSTRUTOR | AAA1A11',
+    'INSTRUTOR: JOAO INSTRUTOR',
   );
   assert.equal(
     formatBancaInstructorHeader('JOAO INSTRUTOR', 'AVU9Z99', 'B', sampleInstructors),
     'INSTRUTOR: JOAO INSTRUTOR',
   );
   assert.equal(
-    formatBancaInstructorHeader(null, null, 'B'),
+    formatBancaInstructorHeader(null, 'ABC1D23', 'B'),
     'SEM INSTRUTOR DEFINIDO',
   );
 });
 
-test('getBancaCandidateDisplayParts & formatBancaCandidateName format SDC and unregistered plates by category', () => {
+test('getBancaCandidatePlate extracts uppercase plate per category and falls back to -', () => {
+  assert.equal(
+    getBancaCandidatePlate({ vehiclePlate: 'abc1d23', scheduledCategory: 'B' }, 'B'),
+    'ABC1D23',
+  );
+  assert.equal(
+    getBancaCandidatePlate({ vehiclePlate: 'Moto: MOT1A11 / Carro: CAR2B22', scheduledCategory: 'A' }, 'A'),
+    'MOT1A11',
+  );
+  assert.equal(
+    getBancaCandidatePlate({ vehiclePlate: 'Moto: MOT1A11 / Carro: CAR2B22', scheduledCategory: 'B' }, 'B'),
+    'CAR2B22',
+  );
+  assert.equal(
+    getBancaCandidatePlate({ vehiclePlate: 'Moto: MOT1A11 / Carro: ', scheduledCategory: 'B' }, 'B'),
+    '-',
+  );
+  assert.equal(
+    getBancaCandidatePlate({ vehiclePlate: null, scheduledCategory: 'B' }, 'B'),
+    '-',
+  );
+});
+
+test('getBancaCandidateDisplayParts & formatBancaCandidateName show candidate name + | SDC only', () => {
   assert.equal(
     formatBancaCandidateName({
       studentName: 'Ana Clara',
@@ -64,7 +88,7 @@ test('getBancaCandidateDisplayParts & formatBancaCandidateName format SDC and un
     'ANA CLARA',
   );
 
-  // Registered plate + SDC in Category B
+  // SDC in Category B -> '| SDC' (even with registered plate)
   assert.deepEqual(
     getBancaCandidateDisplayParts({
       studentName: 'Bruno Souza',
@@ -77,7 +101,7 @@ test('getBancaCandidateDisplayParts & formatBancaCandidateName format SDC and un
     { name: 'BRUNO S.', suffix: '| SDC', smallNormal: false },
   );
 
-  // Unregistered plate in Category A -> PLACA: ... (never SDC)
+  // Category A never adds SDC and never puts plate in name column
   assert.deepEqual(
     getBancaCandidateDisplayParts({
       studentName: 'Carlos Moto',
@@ -86,10 +110,10 @@ test('getBancaCandidateDisplayParts & formatBancaCandidateName format SDC and un
       scheduledCategory: 'A',
       semDuploComando: true,
     }, 'A', sampleInstructors),
-    { name: 'CARLOS MOTO', suffix: 'PLACA: MOT9Z99', smallNormal: true },
+    { name: 'CARLOS MOTO', suffix: '', smallNormal: false },
   );
 
-  // Unregistered plate in Category B with SDC = false -> PLACA: ... (no SDC)
+  // Unregistered plate in Category B without SDC -> plain name
   assert.deepEqual(
     getBancaCandidateDisplayParts({
       studentName: 'Daniela Carro',
@@ -98,10 +122,10 @@ test('getBancaCandidateDisplayParts & formatBancaCandidateName format SDC and un
       scheduledCategory: 'B',
       semDuploComando: false,
     }, 'B', sampleInstructors),
-    { name: 'DANIELA CARRO', suffix: 'PLACA: ZZZ8Y88', smallNormal: true },
+    { name: 'DANIELA CARRO', suffix: '', smallNormal: false },
   );
 
-  // Unregistered plate in Category B with SDC = true -> SDC - PLACA: ...
+  // Unregistered plate in Category B with SDC -> name + '| SDC' (plate is in its own column)
   assert.deepEqual(
     getBancaCandidateDisplayParts({
       studentName: 'Eduardo Carro',
@@ -110,11 +134,11 @@ test('getBancaCandidateDisplayParts & formatBancaCandidateName format SDC and un
       scheduledCategory: 'B',
       semDuploComando: true,
     }, 'B', sampleInstructors),
-    { name: 'EDUARDO CARRO', suffix: 'SDC - PLACA: ZZZ8Y88', smallNormal: true },
+    { name: 'EDUARDO CARRO', suffix: '| SDC', smallNormal: false },
   );
 });
 
-test('groupBancaCandidatesByInstructor groups unregistered-plate candidates under INSTRUTOR: NOME and keeps # sequential', () => {
+test('groupBancaCandidatesByInstructor unifies same-instructor candidates regardless of vehicle plate and keeps # sequential', () => {
   const groups = groupBancaCandidatesByInstructor(
     [
       { studentName: 'ZECA', instructor: 'CARLOS INSTRUTOR', vehiclePlate: 'XYZ9K88', scheduledCategory: 'B' },
@@ -126,8 +150,8 @@ test('groupBancaCandidatesByInstructor groups unregistered-plate candidates unde
     sampleInstructors,
   );
 
-  assert.equal(groups.length, 3);
-  assert.equal(groups[0].header, 'INSTRUTOR: CARLOS INSTRUTOR | XYZ9K88');
+  assert.equal(groups.length, 2);
+  assert.equal(groups[0].header, 'INSTRUTOR: CARLOS INSTRUTOR');
   assert.deepEqual(
     groups[0].items.map(i => [i.index + 1, i.candidate.studentName]),
     [[1, 'ZECA']],
@@ -135,16 +159,11 @@ test('groupBancaCandidatesByInstructor groups unregistered-plate candidates unde
   assert.equal(groups[1].header, 'INSTRUTOR: JOAO INSTRUTOR');
   assert.deepEqual(
     groups[1].items.map(i => [i.index + 1, i.candidate.studentName]),
-    [[2, 'DANIEL']],
-  );
-  assert.equal(groups[2].header, 'INSTRUTOR: JOAO INSTRUTOR | AAA1A11');
-  assert.deepEqual(
-    groups[2].items.map(i => [i.index + 1, i.candidate.studentName]),
-    [[3, 'ANA'], [4, 'BRUNO']],
+    [[2, 'ANA'], [3, 'BRUNO'], [4, 'DANIEL']],
   );
 });
 
-test('buildBancaPdf generates valid PDF buffer with INSTRUTOR: headers and unregistered plates next to names', async () => {
+test('buildBancaPdf generates valid PDF buffer with PLACA column, clean names, and instructor-only headers', async () => {
   const pdf = await buildBancaPdf(
     {
       code: 'B1001',
