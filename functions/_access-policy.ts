@@ -203,8 +203,12 @@ export async function accessPolicy(db: any, schema: any, user: any) {
       if (!await rowVisible(row, route)) continue;
       if (!globalReader && route === 'examiners') {
         const fields = user.role === 'EXAMINER' && row.id === user.examinerId
-          ? ['id', 'name', 'categories', 'canExamCommon', 'canExamPCD', 'examRotation', 'rotationAvailability', 'blockedPeriods']
-          : ['id', 'name', 'categories', 'canExamCommon', 'canExamPCD'];
+          ? [
+              'id', 'name', 'categories', 'canExamCommon', 'canExamPCD',
+              'defaultMaxSlotsA', 'defaultMaxSlotsB', 'defaultMaxSlotsMudanca',
+              'examRotation', 'rotationAvailability', 'blockedPeriods',
+            ]
+          : ['id', 'name', 'categories', 'canExamCommon', 'canExamPCD', 'defaultMaxSlotsA', 'defaultMaxSlotsB', 'defaultMaxSlotsMudanca'];
         result.push(pickFields(row, fields));
       } else if (!globalReader && route === 'schools') {
         if (user.role === 'SCHOOL' && row.id === user.schoolId) {

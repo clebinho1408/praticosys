@@ -15,6 +15,7 @@ import {
   maskCpfDisplay,
   summarizeExaminerCategoryCounts,
 } from '../functions/_examiner-cnh-list.js';
+import { confirmedVacancies } from '../artifacts/praticosys/src/lib/cfcConfirmedVacancies';
 
 function createFakeDb(fixtures: Record<string, any[]>) {
   return {
@@ -445,4 +446,54 @@ test('accessPolicy enforces CNH_BRASIL result launch rules for EXAMINER and prev
   assert.equal(projectedAfterInapto[0].result, 'INAPTO');
   assert.equal(projectedAfterInapto[0].cpf, '***.456.789-**');
   assert.equal(projectedAfterInapto[0].examHistory?.length, 1);
+});
+
+test('accessPolicy keeps examiner defaultMaxSlotsA/B/Mudanca for EXAMINER and SCHOOL so confirmedVacancies matches Admin', async () => {
+  const examiners = [
+    {
+      id: 'ex-1',
+      name: 'Carlos Examinador',
+      registrationNumber: 'EX-999',
+      email: 'carlos@example.com',
+      phone: '11999999999',
+      categories: ['A', 'B', 'C', 'D', 'E'],
+      canExamCommon: true,
+      canExamPCD: false,
+      defaultMaxSlotsA: 10,
+      defaultMaxSlotsB: 12,
+      defaultMaxSlotsMudanca: 6,
+      examRotation: true,
+    },
+  ];
+  const schools = [{ id: 'sch-1', name: 'Autoescola Modelo', cnhBrasilProfile: true }];
+  const db = createFakeDb({ examiners, schools });
+
+  const exPolicy = await accessPolicy(db, schema, { id: 'u-ex1', role: 'EXAMINER', examinerId: 'ex-1' });
+  const schoolPolicy = await accessPolicy(db, schema, { id: 'u-sch1', role: 'SCHOOL', schoolId: 'sch-1' });
+
+  const exProjected = await exPolicy.project(examiners, 'examiners');
+  const schoolProjected = await schoolPolicy.project(examiners, 'examiners');
+
+  assert.equal(exProjected[0].defaultMaxSlotsA, 10);
+  assert.equal(exProjected[0].defaultMaxSlotsB, 12);
+  assert.equal(exProjected[0].defaultMaxSlotsMudanca, 6);
+  assert.equal(exProjected[0].registrationNumber, undefined);
+  assert.equal(exProjected[0].email, undefined);
+
+  assert.equal(schoolProjected[0].defaultMaxSlotsA, 10);
+  assert.equal(schoolProjected[0].defaultMaxSlotsB, 12);
+  assert.equal(schoolProjected[0].defaultMaxSlotsMudanca, 6);
+
+  const sampleConfirmedFixa = {
+    requestType: 'FIXA' as any,
+    examinerId: 'ex-1',
+    categoryQuantities: null,
+    examType: 'COMMON' as any,
+    intendedCategory: 'A,B',
+    schoolId: 'sch-1',
+  };
+  assert.deepEqual(confirmedVacancies(sampleConfirmedFixa, exProjected), [
+    ['A', 10],
+    ['B', 12],
+  ]);
 });

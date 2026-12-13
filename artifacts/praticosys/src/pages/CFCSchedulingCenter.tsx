@@ -2402,7 +2402,7 @@ const CFCSchedulingCenter: React.FC<CFCSchedulingCenterProps> = ({ user }) => {
                               const reqSchool = schools.find(s => s.id === req.schoolId);
                               return (
                               <div key={req.id} className="p-4 border border-slate-200 rounded-xl bg-slate-50 space-y-3 shadow-sm min-w-0">
-                                <div className="flex justify-between items-center gap-2 border-b border-slate-200 pb-2 min-w-0">
+                                <div className="flex justify-between items-start gap-2 border-b border-slate-200 pb-2 min-w-0">
                                   <div className="flex flex-col min-w-0">
                                     <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">Autoescola</span>
                                     <div className="flex items-center gap-1.5 min-w-0">
@@ -2420,31 +2420,33 @@ const CFCSchedulingCenter: React.FC<CFCSchedulingCenterProps> = ({ user }) => {
                                           <MapPin className="h-3.5 w-3.5" />
                                         </button>
                                       )}
-                                      {reqSchool?.cnhBrasilProfile && (
-                                        <button
-                                          type="button"
-                                          data-testid={`examiner-cnh-students-btn-${req.id}`}
-                                          onClick={() => {
-                                            const matched = findMatchingCnhBancaForConfirmedSlot(req, reqSchool, examinerSchedules);
-                                            setCnhStudentsModalContext({
-                                              schoolName: reqSchool.name || getSchoolName(req.schoolId),
-                                              examDateLabel: formatDate(req.scheduledDate),
-                                              examTimeLabel: req.scheduledTime || '08:00',
-                                              bancaCode: matched?.code ?? null,
-                                              scheduleId: matched?.id ?? null,
-                                            });
-                                          }}
-                                          className="p-1 text-emerald-700 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 rounded-lg transition-colors shrink-0"
-                                          title="Lista de alunos agendados (CNH do Brasil)"
-                                          aria-label={`Alunos agendados - ${getSchoolName(req.schoolId)}`}
-                                        >
-                                          <ClipboardList className="h-3.5 w-3.5" />
-                                        </button>
-                                      )}
                                     </div>
                                   </div>
-                                  <div className="bg-green-100 text-green-700 px-2 py-1 rounded text-[10px] font-bold uppercase shrink-0">
-                                    Confirmada
+                                  <div className="flex flex-col items-end gap-1.5 shrink-0">
+                                    <div className="bg-green-100 text-green-700 px-2 py-1 rounded text-[10px] font-bold uppercase shrink-0">
+                                      Confirmada
+                                    </div>
+                                    {reqSchool?.cnhBrasilProfile && (
+                                      <button
+                                        type="button"
+                                        data-testid={`examiner-cnh-students-btn-${req.id}`}
+                                        onClick={() => {
+                                          const matched = findMatchingCnhBancaForConfirmedSlot(req, reqSchool, examinerSchedules);
+                                          setCnhStudentsModalContext({
+                                            schoolName: reqSchool.name || getSchoolName(req.schoolId),
+                                            examDateLabel: formatDate(req.scheduledDate),
+                                            examTimeLabel: req.scheduledTime || '08:00',
+                                            bancaCode: matched?.code ?? null,
+                                            scheduleId: matched?.id ?? null,
+                                          });
+                                        }}
+                                        className="inline-flex items-center justify-center gap-1 px-2.5 py-1 text-emerald-700 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 rounded text-[11px] font-bold uppercase tracking-wide transition-colors shrink-0"
+                                        title={`Lista de alunos agendados - ${getSchoolName(req.schoolId)}`}
+                                      >
+                                        <ClipboardList className="h-3 w-3 shrink-0" />
+                                        <span>Lista</span>
+                                      </button>
+                                    )}
                                   </div>
                                 </div>
                                 <div className="grid grid-cols-2 gap-4">
