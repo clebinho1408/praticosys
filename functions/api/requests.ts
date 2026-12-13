@@ -1,6 +1,6 @@
 // functions/api/requests.ts  →  GET|POST|PUT|DELETE /api/requests
-import { getDb, json, error, parseBody, getQuery, writeAuditLog, extractActor } from '../_db.js';
-import { hasD1CpfHmac } from '../_d1.js';
+import { getDb, json, error, parseBody, getQuery, writeAuditLog, extractActor, ensureExaminerCompletedStorage } from '../_db.js';
+import { hasD1Column, hasD1CpfHmac } from '../_d1.js';
 import { cnhbrasilRequests, cfcRequests, pcdRequests, examiners, systemSettings, blockedDates, users } from '../../db/schema.js';
 import { eq, like, and, or } from 'drizzle-orm';
 import { canManageConfirmed, isConfirmedCfc, confirmedAccessError, confirmedPatch, validateConfirmedEdit, hasCandidateIdentity, clearAppointment } from '../_cfc-confirmed.js';
@@ -17,7 +17,7 @@ const ALLOWED_FIELDS = [
   'paidFee','completedPracticalCourse','practicalHours','hasVehicle',
   'cnhRestriction','instructor','vehiclePlate','disabilityType',
   'specialNeeds','status','result','scheduleId','scheduledDate',
-  'scheduledTime','scheduledCategory','examinerId','attendanceConfirmed',
+  'scheduledTime','scheduledCategory','examinerId','attendanceConfirmed','examinerCompleted',
   'cancellationReason','observation','categoryQuantities','examHistory',
   'queueUpdatedAt','checklistVehicle','practicalCourseInserted','taxaPaga',
   'scheduledBy','modulo','semDuploComando','rowColor','examModalityA','examModalityB',
@@ -31,8 +31,9 @@ const MODULE_DROPPED_FIELDS: Record<string, string[]> = {
     'paidFee', 'taxaPaga', 'completedPracticalCourse', 'practicalHours', 'hasVehicle',
     'cnhRestriction', 'instructor', 'vehiclePlate', 'semDuploComando', 'checklistVehicle',
     'practicalCourseInserted', 'disabilityType', 'specialNeeds', 'examModalityA', 'examModalityB', 'examHistory',
+    'examinerCompleted',
   ],
-  PCD: ['paidFee', 'semDuploComando', 'categoryQuantities', 'examModalityA', 'examModalityB', 'interestedExaminers'],
+  PCD: ['paidFee', 'semDuploComando', 'categoryQuantities', 'examModalityA', 'examModalityB', 'interestedExaminers', 'examinerCompleted'],
 };
 
 /** Remove campos que não existem mais na tabela do módulo alvo */
@@ -84,6 +85,7 @@ async function findRequestById(db: any, id: string, env?: any): Promise<{ row: a
 export const onRequest: PagesFunction<{ DATABASE_URL: string }> = async ({ request, env, data }) => {
   try {
     const db = getDb(env as any);
+    await ensureExaminerCompletedStorage(db);
     const method = request.method;
     const query = getQuery(request.url);
 
@@ -137,6 +139,9 @@ export const onRequest: PagesFunction<{ DATABASE_URL: string }> = async ({ reque
         filtered.phone = filtered.phone || null;
       }
       const stripped = stripDroppedFields(filtered, filtered.modulo);
+      if (stripped.modulo === 'CNH_BRASIL' && !(await hasD1Column(db, 'solicitacoes_cnhbrasil', 'examinador_realizado'))) {
+        delete stripped.examinerCompleted;
+      }
       const includeCpfHmac = stripped.modulo === 'CFC'
         ? false
         : await hasD1CpfHmac(db, getRequestTableName(stripped.modulo));
@@ -258,6 +263,19 @@ export const onRequest: PagesFunction<{ DATABASE_URL: string }> = async ({ reque
       const includeCpfHmac = newModulo === 'CFC'
         ? false
         : await hasD1CpfHmac(db, getRequestTableName(newModulo));
+      if (
+        newModulo === 'CNH_BRASIL' &&
+        filtered.examinerCompleted === undefined &&
+        ((filtered.scheduleId && filtered.status === 'SCHEDULED' && filtered.scheduleId !== found?.row?.scheduleId) ||
+          (filtered.scheduleId === null && filtered.status === 'WAITING_SCHEDULING'))
+      ) {
+        filtered.examinerCompleted = false;
+      }
+      const hasD1ExaminerCompleted = newModulo === 'CNH_BRASIL'
+        ? await hasD1Column(db, 'solicitacoes_cnhbrasil', 'examinador_realizado')
+        : true;
+      if (!hasD1ExaminerCompleted) delete filtered.examinerCompleted;
+
       if (oldModulo !== newModulo) {
         // Módulo mudou: mover linha atomicamente para a tabela destino
         // Merge camelCase (ORM) + incoming updates + modulo correto
@@ -296,7 +314,9 @@ export const onRequest: PagesFunction<{ DATABASE_URL: string }> = async ({ reque
 
       if ((record?.modulo ?? newModulo) === 'CNH_BRASIL') {
         let action = 'Foi modificado';
-        if (body.scheduleId && body.status === 'SCHEDULED') action = 'Foi adicionado na Banca';
+        if (body.examinerCompleted === true && Object.keys(body).every(k => ['id', 'examinerCompleted'].includes(k))) {
+          action = 'Exame marcado como realizado';
+        } else if (body.scheduleId && body.status === 'SCHEDULED') action = 'Foi adicionado na Banca';
         else if (body.scheduleId === null && body.status === 'WAITING_SCHEDULING') action = 'Foi excluído da Banca';
         await writeAuditLog(db, extractActor(request, data), action, 'CNH_BRASIL_CANDIDATO', id, {
           cpf: maskCpf((record ?? found?.row)?.cpf),

@@ -158,6 +158,7 @@ export async function ensureInMemoryBaseSchema(): Promise<void> {
       categoria_agendada text,
       examinador_id text,
       presenca_confirmada boolean DEFAULT false,
+      examinador_realizado boolean DEFAULT false,
       motivo_cancelamento text,
       observacao text,
       quantidades_categoria jsonb,

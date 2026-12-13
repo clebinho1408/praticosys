@@ -6,6 +6,7 @@ import {
   ExamType, 
   Examiner, 
   ExaminerRotationDateSlot,
+  ExamSchedule,
   City,
   ExamStatus, 
   DrivingSchool,
@@ -24,6 +25,7 @@ import { isDateBlocked, isDateInPast } from '../lib/dateBlocking';
 import { examinerCoversRequest } from '../../../../functions/_cfc-interest';
 import { examinerDateInRange, compareExaminerSchedule } from '../lib/examinerSchedule';
 import { effectiveYards, YARD_TYPE_LABEL } from '../../../../functions/_school-yards';
+import { findMatchingCnhBancaForConfirmedSlot } from '../../../../functions/_examiner-cnh-list';
 import { 
   Plus, 
   Filter, 
@@ -34,6 +36,7 @@ import {
   Clock,
   CheckCircle2,
   CheckCircle,
+  ClipboardList,
   FileText,
   XCircle,
   Trash2,
@@ -54,6 +57,7 @@ import {
 import DatePicker from '../components/DatePicker';
 import ConfirmedAppointmentModal from '../components/cfc/ConfirmedAppointmentModal';
 import ExtraRequestModal from '../components/cfc/ExtraRequestModal';
+import { ExaminerCnhStudentsModal } from '../components/cfc/ExaminerCnhStudentsModal';
 import { confirmedVacancies } from '../lib/cfcConfirmedVacancies';
 import { useIsMobileShell } from '../lib/mobileViewport';
 
@@ -259,6 +263,15 @@ const CFCSchedulingCenter: React.FC<CFCSchedulingCenterProps> = ({ user }) => {
 
   const [selectedRequest, setSelectedRequest] = useState<ExamRequest | null>(null);
   const [selectedSchoolForAddress, setSelectedSchoolForAddress] = useState<DrivingSchool | null>(null);
+  const [examinerCnhRequests, setExaminerCnhRequests] = useState<ExamRequest[]>([]);
+  const [examinerSchedules, setExaminerSchedules] = useState<ExamSchedule[]>([]);
+  const [cnhStudentsModalContext, setCnhStudentsModalContext] = useState<{
+    schoolName: string;
+    examDateLabel: string;
+    examTimeLabel: string;
+    bancaCode?: string | null;
+    scheduleId: string | null;
+  } | null>(null);
   const [examinerFilter, setExaminerFilter] = useState<'DAY' | 'TOMORROW' | 'WEEK'>('WEEK');
   // "Tenho interesse" (examinador) — confirmação e envio
   const [interestTarget, setInterestTarget] = useState<ExamRequest | null>(null);
@@ -449,7 +462,8 @@ const CFCSchedulingCenter: React.FC<CFCSchedulingCenterProps> = ({ user }) => {
   const fetchData = async (silent = false) => {
     if (!silent) setLoading(true);
     try {
-      const [reqs, slots, schs, citiesData, exms, settings, blocked, results] = await Promise.all([
+      const isExaminer = user.role === UserRole.EXAMINER;
+      const [reqs, slots, schs, citiesData, exms, settings, blocked, results, cnhReqs, schedulesList] = await Promise.all([
         api.getRequests({ modulo: 'CFC' }),
         api.getScheduleSlots().catch(() => [] as any[]),   // nova tabela — fallback vazio se não existir ainda
         api.getSchoolsAsync(),
@@ -457,7 +471,9 @@ const CFCSchedulingCenter: React.FC<CFCSchedulingCenterProps> = ({ user }) => {
         api.getExaminersAsync(),
         api.getSettings(),
         api.getBlockedDates(),
-        api.getBancaResults()
+        api.getBancaResults(),
+        isExaminer ? api.getRequests({ modulo: 'CNH_BRASIL' }).catch(() => [] as ExamRequest[]) : Promise.resolve([] as ExamRequest[]),
+        isExaminer ? api.getSchedules().catch(() => [] as ExamSchedule[]) : Promise.resolve([] as ExamSchedule[]),
       ]);
 
       // Converte schedule-slots para o mesmo formato de ExamRequest
@@ -514,6 +530,8 @@ const CFCSchedulingCenter: React.FC<CFCSchedulingCenterProps> = ({ user }) => {
       
       // Mescla candidatos reais + slots de escala — slots sempre no final
       setRequests([...cfcReqs, ...cfcSlots]);
+      setExaminerCnhRequests(cnhReqs);
+      setExaminerSchedules(schedulesList);
       setSchools(schs);
       setCities(citiesData);
       setSystemSettings(settings);
@@ -2378,23 +2396,46 @@ const CFCSchedulingCenter: React.FC<CFCSchedulingCenterProps> = ({ user }) => {
                           <div className="grid grid-cols-1 gap-3">
                             {reqs.map(req => {
                               const vacancies = confirmedVacancies(req, examiners);
+                              const reqSchool = schools.find(s => s.id === req.schoolId);
                               return (
                               <div key={req.id} className="p-4 border border-slate-200 rounded-xl bg-slate-50 space-y-3 shadow-sm min-w-0">
                                 <div className="flex justify-between items-center gap-2 border-b border-slate-200 pb-2 min-w-0">
                                   <div className="flex flex-col min-w-0">
                                     <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">Autoescola</span>
-                                    <div className="flex items-center gap-2 min-w-0">
+                                    <div className="flex items-center gap-1.5 min-w-0">
                                       <span className="font-black text-slate-800 uppercase text-sm break-words">{getSchoolName(req.schoolId)}</span>
                                       {req.schoolId && !['PCD', 'CNH_BRASIL'].includes(req.schoolId) && (
                                         <button 
+                                          type="button"
                                           onClick={() => {
-                                            const school = schools.find(s => s.id === req.schoolId);
-                                            if (school) setSelectedSchoolForAddress(school);
+                                            if (reqSchool) setSelectedSchoolForAddress(reqSchool);
                                           }}
                                           className="p-1 text-blue-600 hover:bg-blue-50 rounded-full transition-colors shrink-0"
                                           title="Consultar Endereços"
+                                          aria-label={`Consultar Endereços - ${getSchoolName(req.schoolId)}`}
                                         >
                                           <MapPin className="h-3.5 w-3.5" />
+                                        </button>
+                                      )}
+                                      {reqSchool?.cnhBrasilProfile && (
+                                        <button
+                                          type="button"
+                                          data-testid={`examiner-cnh-students-btn-${req.id}`}
+                                          onClick={() => {
+                                            const matched = findMatchingCnhBancaForConfirmedSlot(req, reqSchool, examinerSchedules);
+                                            setCnhStudentsModalContext({
+                                              schoolName: reqSchool.name || getSchoolName(req.schoolId),
+                                              examDateLabel: formatDate(req.scheduledDate),
+                                              examTimeLabel: req.scheduledTime || '08:00',
+                                              bancaCode: matched?.code ?? null,
+                                              scheduleId: matched?.id ?? null,
+                                            });
+                                          }}
+                                          className="p-1 text-emerald-700 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 rounded-lg transition-colors shrink-0"
+                                          title="Lista de alunos agendados (CNH do Brasil)"
+                                          aria-label={`Alunos agendados - ${getSchoolName(req.schoolId)}`}
+                                        >
+                                          <ClipboardList className="h-3.5 w-3.5" />
                                         </button>
                                       )}
                                     </div>
@@ -4565,6 +4606,24 @@ const CFCSchedulingCenter: React.FC<CFCSchedulingCenterProps> = ({ user }) => {
           </div>
         </div>
       )}
+
+      <ExaminerCnhStudentsModal
+        open={cnhStudentsModalContext !== null}
+        schoolName={cnhStudentsModalContext?.schoolName ?? ''}
+        examDateLabel={cnhStudentsModalContext?.examDateLabel ?? ''}
+        examTimeLabel={cnhStudentsModalContext?.examTimeLabel ?? ''}
+        bancaCode={cnhStudentsModalContext?.bancaCode ?? null}
+        scheduleId={cnhStudentsModalContext?.scheduleId ?? null}
+        candidates={examinerCnhRequests}
+        onClose={() => setCnhStudentsModalContext(null)}
+        onMarkCompleted={async (candidate) => {
+          const updated = await api.markCnhCandidateCompleted(candidate.id);
+          setExaminerCnhRequests(prev =>
+            prev.map(r => (r.id === candidate.id ? { ...r, ...updated, examinerCompleted: true } : r)),
+          );
+          await fetchData(true);
+        }}
+      />
 
     </div>
   );

@@ -404,7 +404,9 @@ export async function runMigrations() {
     await db.execute(sql`CREATE TABLE IF NOT EXISTS solicitacoes_cfc (LIKE solicitacoes INCLUDING ALL)`);
     await db.execute(sql`CREATE TABLE IF NOT EXISTS solicitacoes_pcd (LIKE solicitacoes INCLUDING ALL)`);
     await db.execute(sql.raw(YARDS_INTEREST_NEON_SQL));
+    await db.execute(sql`ALTER TABLE solicitacoes ADD COLUMN IF NOT EXISTS examinador_realizado boolean DEFAULT false`);
     await db.execute(sql`ALTER TABLE solicitacoes_cnhbrasil ADD COLUMN IF NOT EXISTS sem_duplo_comando boolean DEFAULT false`);
+    await db.execute(sql`ALTER TABLE solicitacoes_cnhbrasil ADD COLUMN IF NOT EXISTS examinador_realizado boolean DEFAULT false`);
     await db.execute(sql`CREATE TABLE IF NOT EXISTS vagas_cfc (LIKE vagas_banca INCLUDING ALL)`);
     await db.execute(sql`CREATE TABLE IF NOT EXISTS vagas_pcd (LIKE vagas_banca INCLUDING ALL)`);
     await db.execute(sql`ALTER TABLE resultados_banca ADD COLUMN IF NOT EXISTS modulo text`);

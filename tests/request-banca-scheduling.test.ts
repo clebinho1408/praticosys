@@ -60,6 +60,7 @@ test('assignStudentToSchedule payload updates cnhbrasilRequests queueUpdatedAt w
       categoria_agendada text,
       examinador_id text,
       presenca_confirmada boolean DEFAULT false,
+      examinador_realizado boolean DEFAULT false,
       motivo_cancelamento text,
       observacao text,
       historico_exames jsonb DEFAULT '[]'::jsonb,

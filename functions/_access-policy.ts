@@ -28,7 +28,7 @@ const settingsFields = [
 // Endereços/pátios: o examinador precisa deles para chegar ao local da prova
 // (modal "Endereços" no acesso especial do examinador).
 const schoolAddressFields = ['id', 'name', 'city', 'address', 'motoYardAddress', 'carYardAddress',
-  'categoryChangeYardAddress', 'yards'];
+  'categoryChangeYardAddress', 'yards', 'cnhBrasilProfile'];
 const userFields = ['name', 'login', 'password', 'role', 'schoolId', 'examinerId', 'instructorId',
   'allowedModules', 'allowedLocationIds', 'allowedCadastroTabs', 'email', 'phone',
   'twoFactorEnabled', 'forcePasswordChange'];
@@ -357,7 +357,19 @@ export async function accessPolicy(db: any, schema: any, user: any) {
         return;
       }
       if (user.role === 'EXAMINER') {
-        if (method !== 'PUT' || !(body.registerInterest || body.removeInterest || body.result !== undefined)) throw new AccessDenied();
+        if (method !== 'PUT') throw new AccessDenied();
+        if (body.examinerCompleted !== undefined) {
+          if (route !== 'requests' || recordModule(current) !== 'CNH_BRASIL') throw new AccessDenied();
+          if (body.examinerCompleted !== true) throw new AccessDenied();
+          if (current.status === 'CANCELLED') throw new AccessDenied();
+          if (Object.keys(body).some(k => !['id', 'examinerCompleted'].includes(k))) throw new AccessDenied();
+          if (current.examinerId !== user.examinerId &&
+            !g.schedules.some((s: any) => s.id === current.scheduleId && s.examinerIds?.includes(user.examinerId))) {
+            throw new AccessDenied();
+          }
+          return;
+        }
+        if (!(body.registerInterest || body.removeInterest || body.result !== undefined)) throw new AccessDenied();
         const allowed = body.registerInterest || body.removeInterest ? ['id', 'registerInterest', 'removeInterest'] :
           ['id', 'result', 'examHistory', 'status', 'attendanceConfirmed'];
         if (Object.keys(body).some(k => !allowed.includes(k))) throw new AccessDenied();
@@ -402,7 +414,7 @@ export function sanitizeMutation(route: string, body: any, schema: any) {
     'completedPracticalCourse', 'practicalHours', 'hasVehicle', 'cnhRestriction',
     'instructor', 'vehiclePlate', 'disabilityType', 'specialNeeds', 'status', 'result',
     'scheduleId', 'scheduledDate', 'scheduledTime', 'scheduledCategory', 'examinerId',
-    'attendanceConfirmed', 'cancellationReason', 'observation', 'categoryQuantities',
+    'attendanceConfirmed', 'examinerCompleted', 'cancellationReason', 'observation', 'categoryQuantities',
     'examHistory', 'queueUpdatedAt', 'checklistVehicle', 'practicalCourseInserted',
     'taxaPaga', 'scheduledBy', 'modulo', 'semDuploComando', 'rowColor',
     'examModalityA', 'examModalityB', 'createdAt', 'updatedAt', 'confirmedEdit',

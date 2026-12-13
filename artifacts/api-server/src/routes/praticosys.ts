@@ -877,7 +877,7 @@ const ALLOWED_REQ_FIELDS = [
   "cnhRestriction", "instructor", "vehiclePlate", "semDuploComando", "checklistVehicle",
   "practicalCourseInserted", "taxaPaga", "disabilityType", "specialNeeds",
   "status", "result", "scheduleId", "scheduledDate", "scheduledTime",
-  "scheduledCategory", "examinerId", "attendanceConfirmed", "cancellationReason",
+  "scheduledCategory", "examinerId", "attendanceConfirmed", "examinerCompleted", "cancellationReason",
   "observation", "categoryQuantities", "examHistory", "scheduledBy", "queueUpdatedAt",
   "modulo", "rowColor", "examModalityA", "examModalityB"
 ];
@@ -890,8 +890,9 @@ const MODULE_DROPPED_FIELDS: Record<string, string[]> = {
     'paidFee', 'taxaPaga', 'completedPracticalCourse', 'practicalHours', 'hasVehicle',
     'cnhRestriction', 'instructor', 'vehiclePlate', 'semDuploComando', 'checklistVehicle',
     'practicalCourseInserted', 'disabilityType', 'specialNeeds', 'examModalityA', 'examModalityB', 'examHistory',
+    'examinerCompleted',
   ],
-  PCD: ['paidFee', 'semDuploComando', 'categoryQuantities', 'examModalityA', 'examModalityB', 'interestedExaminers'],
+  PCD: ['paidFee', 'semDuploComando', 'categoryQuantities', 'examModalityA', 'examModalityB', 'interestedExaminers', 'examinerCompleted'],
 };
 
 /** Remove campos que não existem mais na tabela do módulo alvo */
@@ -1184,6 +1185,15 @@ router.put("/requests", async (req, res) => {
     }
     const oldTable = getRequestTable(oldModulo);
     const newTable = getRequestTable(newModulo);
+
+    if (
+      newModulo === "CNH_BRASIL" &&
+      updates.examinerCompleted === undefined &&
+      ((updates.scheduleId && updates.status === "SCHEDULED" && updates.scheduleId !== found?.row?.scheduleId) ||
+        (updates.scheduleId === null && updates.status === "WAITING_SCHEDULING"))
+    ) {
+      updates.examinerCompleted = false;
+    }
 
     let record: any;
     if (oldModulo !== newModulo) {

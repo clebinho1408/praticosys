@@ -1,5 +1,5 @@
 import { getTableColumns, sql } from 'drizzle-orm';
-import { hasD1CpfHmac, isD1 } from './_d1.js';
+import { hasD1Column, hasD1CpfHmac, isD1 } from './_d1.js';
 import { restoreD1Backup } from './_d1-backup.js';
 import { d1Tables } from '../db/d1-schema.js';
 import { computeCpfHmac, decryptField, encryptField, isEncryptedValue, type PiiCryptoEnv } from '../db/pii-crypto.js';
@@ -114,7 +114,7 @@ const TABLE_COLUMNS: Record<RestoreTable, string[]> = {
     ...COMMON_REQUEST_COLUMNS.filter(
       (column) => !['autoescola_id', 'tipo_deficiencia', 'necessidades_especiais', 'quantidades_categoria'].includes(column),
     ),
-    'modalidade_exame_a', 'modalidade_exame_b',
+    'examinador_realizado', 'modalidade_exame_a', 'modalidade_exame_b',
   ],
   solicitacoes_cfc: [
     'id', 'tipo_solicitacao', 'tipo_exame', 'categoria_pretendida', 'origem', 'autoescola_id',
@@ -251,6 +251,7 @@ for (const table of ['solicitacoes_cnhbrasil', 'solicitacoes_cfc', 'solicitacoes
     created_at: 'criado_em', updated_at: 'atualizado_em',
     queue_updated_at: 'fila_atualizado_em', scheduled_by: 'agendado_por',
     exam_modality_a: 'modalidade_exame_a', exam_modality_b: 'modalidade_exame_b',
+    examiner_completed: 'examinador_realizado',
     interested_examiners: 'examinadores_interessados',
   };
 }
@@ -476,6 +477,9 @@ export async function restoreBackup(
       if ((normalized[table]?.length ?? 0) > 0 && !(await hasD1CpfHmac(db, table))) {
         for (const row of normalized[table]) delete row.cpf_hmac;
       }
+    }
+    if ((normalized.solicitacoes_cnhbrasil?.length ?? 0) > 0 && !(await hasD1Column(db, 'solicitacoes_cnhbrasil', 'examinador_realizado'))) {
+      for (const row of normalized.solicitacoes_cnhbrasil) delete row.examinador_realizado;
     }
     await restoreD1Backup(db, normalized);
     return { restored: restoreCounts(normalized), format };

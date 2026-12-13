@@ -13,7 +13,7 @@ function targetTableName(source: string): string | null {
   return null;
 }
 
-function stripMissingCpfHmacProjection(pieces: string[]): string[] {
+function stripMissingColumnProjection(pieces: string[], missingCols: ReadonlySet<string>): string[] {
   const out: string[] = [];
   let depth = 0;
   let inSelectList = false;
@@ -51,23 +51,27 @@ function stripMissingCpfHmacProjection(pieces: string[]): string[] {
     }
 
     if ((inSelectList || inReturningList) && depth === 0) {
-      // "table"."cpf_hmac"
+      // "table"."col"
       if (
         /^"[^"]+"$/.test(token) &&
         pieces[i + 1] === '.' &&
-        pieces[i + 2]?.toLowerCase() === '"cpf_hmac"'
+        pieces[i + 2] &&
+        /^"[^"]+"$/.test(pieces[i + 2]) &&
+        missingCols.has(pieces[i + 2].slice(1, -1).toLowerCase())
       ) {
+        const colName = pieces[i + 2].slice(1, -1);
         let j = i + 3;
         while (j < pieces.length && /^\s+$/.test(pieces[j])) j++;
-        out.push(/^as$/i.test(pieces[j] ?? '') ? 'NULL' : 'NULL AS "cpf_hmac"');
+        out.push(/^as$/i.test(pieces[j] ?? '') ? 'NULL' : `NULL AS "${colName}"`);
         i += 2;
         continue;
       }
-      // "cpf_hmac"
-      if (token.toLowerCase() === '"cpf_hmac"') {
+      // "col"
+      if (/^"[^"]+"$/.test(token) && missingCols.has(token.slice(1, -1).toLowerCase())) {
+        const colName = token.slice(1, -1);
         let j = i + 1;
         while (j < pieces.length && /^\s+$/.test(pieces[j])) j++;
-        out.push(/^as$/i.test(pieces[j] ?? '') ? 'NULL' : 'NULL AS "cpf_hmac"');
+        out.push(/^as$/i.test(pieces[j] ?? '') ? 'NULL' : `NULL AS "${colName}"`);
         continue;
       }
     }
@@ -80,12 +84,27 @@ function stripMissingCpfHmacProjection(pieces: string[]): string[] {
 export function translateD1Sql(
   source: string,
   params: unknown[],
-  options?: { missingCpfHmacTables?: ReadonlySet<string> },
+  options?: {
+    missingCpfHmacTables?: ReadonlySet<string>;
+    missingColumnsByTable?: ReadonlyMap<string, ReadonlySet<string>>;
+  },
 ) {
   if (/\b(DO\s+\$|information_schema|INCLUDING\s+ALL|ILIKE|JSONB_SET)\b/i.test(source)) {
     throw new Error('SQL PostgreSQL não suportado no D1; use a migração ou uma consulta D1 explícita.');
   }
-  const missingTables = options?.missingCpfHmacTables;
+  const missingByTable = new Map<string, Set<string>>();
+  if (options?.missingColumnsByTable) {
+    for (const [t, cols] of options.missingColumnsByTable.entries()) {
+      missingByTable.set(t, new Set([...cols].map(c => c.toLowerCase())));
+    }
+  }
+  if (options?.missingCpfHmacTables) {
+    for (const t of options.missingCpfHmacTables) {
+      const existing = missingByTable.get(t) ?? new Set<string>();
+      existing.add('cpf_hmac');
+      missingByTable.set(t, existing);
+    }
+  }
   // Drizzle Pg emits DEFAULT values for omitted columns. SQLite requires an
   // expression instead; defaults come from the same table metadata.
   const insert = /^\s*insert\s+into\s+"([^"]+)"\s*\(([^)]+)\)\s*values\s*/i.exec(source);
@@ -93,9 +112,15 @@ export function translateD1Sql(
     const columns = [...insert[2].matchAll(/"([^"]+)"/g)].map(m => m[1]);
     const defaults = d1Tables[insert[1]];
     if (!defaults) throw new Error('Tabela D1 desconhecida.');
-    const stripHmacIdx = missingTables?.has(insert[1]) ? columns.indexOf('cpf_hmac') : -1;
-    const keptColumns = stripHmacIdx >= 0 ? columns.filter((_, idx) => idx !== stripHmacIdx) : columns;
-    const header = stripHmacIdx >= 0
+    const tableMissingCols = missingByTable.get(insert[1]);
+    const stripIndexes = new Set<number>();
+    if (tableMissingCols && tableMissingCols.size > 0) {
+      columns.forEach((col, idx) => {
+        if (tableMissingCols.has(col.toLowerCase())) stripIndexes.add(idx);
+      });
+    }
+    const keptColumns = stripIndexes.size > 0 ? columns.filter((_, idx) => !stripIndexes.has(idx)) : columns;
+    const header = stripIndexes.size > 0
       ? `insert into "${insert[1]}" (${keptColumns.map(c => `"${c}"`).join(', ')}) values `
       : insert[0];
 
@@ -123,8 +148,8 @@ export function translateD1Sql(
             fields[fields.length - 1].push(inner);
           }
         }
-        const keptFields = stripHmacIdx >= 0 && fields.length === columns.length
-          ? fields.filter((_, fIdx) => fIdx !== stripHmacIdx)
+        const keptFields = stripIndexes.size > 0 && fields.length === columns.length
+          ? fields.filter((_, fIdx) => !stripIndexes.has(fIdx))
           : fields;
         const formattedFields = keptFields.map((fieldTokens, colIdx) => {
           const colDef = defaults.find(c => c.name === keptColumns[colIdx]);
@@ -142,10 +167,11 @@ export function translateD1Sql(
     source = header + rebuilt.join('');
   }
   let pieces: string[] = source.match(tokens) ?? [];
-  if (missingTables && missingTables.size > 0 && /"cpf_hmac"/i.test(source)) {
+  if (missingByTable.size > 0) {
     const tableName = targetTableName(source);
-    if (tableName && missingTables.has(tableName)) {
-      pieces = stripMissingCpfHmacProjection(pieces);
+    const missingCols = tableName ? missingByTable.get(tableName) : undefined;
+    if (missingCols && missingCols.size > 0) {
+      pieces = stripMissingColumnProjection(pieces, missingCols);
     }
   }
   const bound: unknown[] = [];

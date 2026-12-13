@@ -19,6 +19,7 @@ import { PT_SCHEMA_DO_BLOCK, PT_SCHEMA_VERIFY_SQL, PT_SCHEMA_MARKER_SQL } from '
 
 let _schemaMigrated = false;
 let _cnhBrasilSdcStorageReady = false;
+let _examinerCompletedStorageReady = false;
 let _columnMigrationsReady = false;
 let _slotQuantitiesReady = false;
 
@@ -76,6 +77,16 @@ export async function ensureCnhBrasilSdcStorage(db: any): Promise<void> {
     ADD COLUMN IF NOT EXISTS sem_duplo_comando boolean DEFAULT false
   `);
   _cnhBrasilSdcStorageReady = true;
+}
+
+export async function ensureExaminerCompletedStorage(db: any): Promise<void> {
+  if (isD1(db)) return verifyD1Schema(db);
+  if (_examinerCompletedStorageReady) return;
+  await db.execute(sql`
+    ALTER TABLE solicitacoes_cnhbrasil
+    ADD COLUMN IF NOT EXISTS examinador_realizado boolean DEFAULT false
+  `);
+  _examinerCompletedStorageReady = true;
 }
 
 /**

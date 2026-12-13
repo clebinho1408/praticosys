@@ -236,6 +236,12 @@ export const api = {
   resetData: (securityKey?: string) => request<void>('/risk-area', { method: 'POST', body: JSON.stringify({ action: 'RESET_DATA', securityKey, confirmation: 'APAGAR DADOS OPERACIONAIS' }) }),
   cleanupPhantomRequests: () => request<{ success: boolean; message: string; removed: number }>('/risk-area', { method: 'POST', body: JSON.stringify({ action: 'CLEANUP_PHANTOM_REQUESTS', confirmation: 'APAGAR DADOS OPERACIONAIS' }) }),
 
+  markCnhCandidateCompleted: (id: string) =>
+    request<ExamRequest>('/requests', {
+      method: 'PUT',
+      body: JSON.stringify({ id, examinerCompleted: true }),
+    }),
+
   // --- SCHEDULING HELPERS (convenience wrappers) ---
   assignStudentToSchedule: (requestId: string, scheduleId: string, category: string, currentUpdatedAt?: string, scheduledBy?: string | null) =>
     request<ExamRequest>('/requests', {
@@ -245,6 +251,7 @@ export const api = {
         scheduleId,
         scheduledCategory: category,
         status: 'SCHEDULED',
+        examinerCompleted: false,
         queueUpdatedAt: currentUpdatedAt || new Date().toISOString(),
         scheduledBy: scheduledBy || null,
       }),
@@ -257,6 +264,7 @@ export const api = {
         scheduleId,
         scheduledCategory: category,
         status: 'SCHEDULED',
+        examinerCompleted: false,
         queueUpdatedAt: currentUpdatedAt || new Date().toISOString(),
         scheduledBy: scheduledBy || null,
       }),
@@ -271,6 +279,7 @@ export const api = {
         scheduledCategory: null,
         status: 'WAITING_SCHEDULING',
         attendanceConfirmed: false,
+        examinerCompleted: false,
         queueUpdatedAt: null,
         updatedAt: new Date().toISOString(),
       }),

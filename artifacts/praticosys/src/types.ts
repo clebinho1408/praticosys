@@ -98,6 +98,11 @@ export interface SchoolSchedule {
   rotationEntries?: RotationScheduleEntry[] | null;
   suppressedRotationDates?: string[] | null;
   scheduledChange?: ScheduledScaleChange | null;
+  autoCnhBancaLinks?: Array<{
+    scheduleId?: string | null;
+    date?: string | null;
+    time?: string | null;
+  }> | null;
 }
 
 export type SchoolYardType = 'MOTO' | 'CARRO' | 'MUDANCA';
@@ -301,6 +306,7 @@ export interface ExamRequest {
   interestedExaminers?: InterestedExaminer[] | null;
 
   attendanceConfirmed?: boolean; // New: Confirmed via WhatsApp/Phone
+  examinerCompleted?: boolean; // Examinador confirmou que o candidato realizou a prova
   cancellationReason?: string; // Reason for cancellation
   
   createdAt: string;

@@ -74,6 +74,7 @@ const requestSchema = z.object({
   scheduledCategory: optStr(40),
   examinerId: optStr(120),
   attendanceConfirmed: optBool(),
+  examinerCompleted: optBool(),
   cancellationReason: optStr(1_000),
   observation: optStr(2_000),
   categoryQuantities: z.union([z.record(z.string().max(20), z.number().int().min(0).max(500)), z.null()]).optional(),

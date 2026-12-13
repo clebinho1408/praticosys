@@ -245,6 +245,7 @@ export const cnhbrasilRequests = pgTable('solicitacoes_cnhbrasil', {
   scheduledCategory: text('categoria_agendada'),
   examinerId: text('examinador_id'),
   attendanceConfirmed: boolean('presenca_confirmada').default(false),
+  examinerCompleted: boolean('examinador_realizado').default(false),
   cancellationReason: text('motivo_cancelamento'),
   observation: text('observacao'),
   examHistory: jsonb('historico_exames').default([]),

@@ -10,6 +10,7 @@ import { AUTH_SECURITY_VERSION, authSecurityChecksum } from '../db/auth-security
 import { CLEANUP_V2_VERSION, cleanupV2Checksum } from '../db/cleanup-v2-migration.js';
 import { PII_V3_VERSION, piiV3Checksum } from '../db/pii-v3-migration.js';
 import { NON_ROTATION_V4_VERSION, nonRotationV4Checksum } from '../db/non-rotation-capacity-v4-migration.js';
+import { EXAMINER_COMPLETED_V5_VERSION, examinerCompletedV5Checksum } from '../db/examiner-completed-v5-migration.js';
 import type { D1Database, D1Result } from '../db/d1-types.js';
 
 export const isD1 = (db: any): boolean => !!db.$d1;
@@ -19,34 +20,55 @@ export const d1Binding = (db: any): D1Database => {
 };
 
 const verifiedBindings = new WeakSet<object>();
-const CPF_HMAC_TABLES = ['solicitacoes_cnhbrasil', 'solicitacoes_pcd', 'instrutores'] as const;
-const cpfHmacCache = new WeakMap<object, { missing: Set<string>; checkedAt: number }>();
+const OPTIONAL_COLUMNS_BY_TABLE: Record<string, readonly string[]> = {
+  solicitacoes_cnhbrasil: ['cpf_hmac', 'examinador_realizado'],
+  solicitacoes_pcd: ['cpf_hmac'],
+  instrutores: ['cpf_hmac'],
+};
+const OPTIONAL_COLUMN_TABLES = Object.keys(OPTIONAL_COLUMNS_BY_TABLE);
+const missingOptionalColsCache = new WeakMap<object, { missingByTable: Map<string, Set<string>>; hasMissing: boolean; checkedAt: number }>();
 
-async function loadMissingCpfHmacTables(binding: D1Database): Promise<Set<string>> {
-  const cached = cpfHmacCache.get(binding as unknown as object);
-  if (cached && (cached.missing.size === 0 || Date.now() - cached.checkedAt < 30_000)) {
-    return cached.missing;
+async function loadMissingOptionalColumns(binding: D1Database): Promise<Map<string, Set<string>>> {
+  const cached = missingOptionalColsCache.get(binding as unknown as object);
+  if (cached && (!cached.hasMissing || Date.now() - cached.checkedAt < 30_000)) {
+    return cached.missingByTable;
   }
   try {
     const results = await binding.batch(
-      CPF_HMAC_TABLES.map(t => binding.prepare(`PRAGMA table_info("${t}")`)),
+      OPTIONAL_COLUMN_TABLES.map(t => binding.prepare(`PRAGMA table_info("${t}")`)),
     );
-    const missing = new Set<string>();
-    CPF_HMAC_TABLES.forEach((t, idx) => {
+    const missingByTable = new Map<string, Set<string>>();
+    let hasMissing = false;
+    OPTIONAL_COLUMN_TABLES.forEach((t, idx) => {
       const cols = (results[idx]?.results ?? []) as Array<{ name?: string }>;
-      if (!cols.some(c => c.name === 'cpf_hmac')) missing.add(t);
+      const missingCols = new Set<string>();
+      for (const expectedCol of OPTIONAL_COLUMNS_BY_TABLE[t]) {
+        if (!cols.some(c => c.name === expectedCol)) {
+          missingCols.add(expectedCol);
+          hasMissing = true;
+        }
+      }
+      if (missingCols.size > 0) missingByTable.set(t, missingCols);
     });
-    cpfHmacCache.set(binding as unknown as object, { missing, checkedAt: Date.now() });
-    return missing;
+    missingOptionalColsCache.set(binding as unknown as object, { missingByTable, hasMissing, checkedAt: Date.now() });
+    return missingByTable;
   } catch {
-    return new Set(CPF_HMAC_TABLES);
+    const fallback = new Map<string, Set<string>>();
+    for (const [t, cols] of Object.entries(OPTIONAL_COLUMNS_BY_TABLE)) {
+      fallback.set(t, new Set(cols));
+    }
+    return fallback;
   }
 }
 
-export async function hasD1CpfHmac(db: any, table: string): Promise<boolean> {
+export async function hasD1Column(db: any, table: string, column: string): Promise<boolean> {
   if (!isD1(db)) return true;
-  const missing = await loadMissingCpfHmacTables(d1Binding(db));
-  return !missing.has(table);
+  const missing = await loadMissingOptionalColumns(d1Binding(db));
+  return !(missing.get(table)?.has(column) ?? false);
+}
+
+export async function hasD1CpfHmac(db: any, table: string): Promise<boolean> {
+  return hasD1Column(db, table, 'cpf_hmac');
 }
 
 export async function verifyD1Schema(db: any) {
@@ -60,7 +82,7 @@ export async function verifyD1Schema(db: any) {
   const rows = await binding.prepare('SELECT versao, checksum FROM migracoes_d1')
     .all<{ versao: string; checksum: string }>();
   const map = new Map((rows.results ?? []).map(r => [r.versao, r.checksum]));
-  const [cBase, cCpf, cTabs, cModality, cYards, cAuth, cCleanup, cPiiV3, cNonRotV4] = await Promise.all([
+  const [cBase, cCpf, cTabs, cModality, cYards, cAuth, cCleanup, cPiiV3, cNonRotV4, cExaminerV5] = await Promise.all([
     d1Checksum(),
     cpfD1Checksum(),
     cadastroTabsD1Checksum(),
@@ -70,6 +92,7 @@ export async function verifyD1Schema(db: any) {
     cleanupV2Checksum(),
     piiV3Checksum(),
     nonRotationV4Checksum(),
+    examinerCompletedV5Checksum(),
   ]);
   if (map.get(D1_VERSION) !== cBase) throw new Error('Migrações D1 ausentes ou incompatíveis. Execute a manutenção de schema antes de usar o ambiente.');
   if (map.get(CPF_D1_VERSION) !== cCpf) throw new Error('Migração D1 de autopreenchimento ausente ou incompatível. Execute a manutenção de schema.');
@@ -86,15 +109,18 @@ export async function verifyD1Schema(db: any) {
   if (map.has(NON_ROTATION_V4_VERSION) && map.get(NON_ROTATION_V4_VERSION) !== cNonRotV4) {
     throw new Error('Migração D1 de capacidade sem rodízio (v4) incompatível. Execute a manutenção de schema.');
   }
-  await loadMissingCpfHmacTables(binding);
+  if (map.has(EXAMINER_COMPLETED_V5_VERSION) && map.get(EXAMINER_COMPLETED_V5_VERSION) !== cExaminerV5) {
+    throw new Error('Migração D1 de realização do examinador (v5) incompatível. Execute a manutenção de schema.');
+  }
+  await loadMissingOptionalColumns(binding);
   verifiedBindings.add(binding as unknown as object);
   db.$d1Verified = true;
 }
 
 export function createD1Db(binding: D1Database) {
   type Descriptor = { sql: string; params: unknown[]; options: { arrayMode?: boolean } };
-  const prepared = (q: Descriptor, missingCpfHmacTables?: ReadonlySet<string>) => {
-    const translated = translateD1Sql(q.sql, q.params, { missingCpfHmacTables });
+  const prepared = (q: Descriptor, missingColumnsByTable?: ReadonlyMap<string, ReadonlySet<string>>) => {
+    const translated = translateD1Sql(q.sql, q.params, { missingColumnsByTable });
     return binding.prepare(translated.sql).bind(...translated.params as any[]);
   };
   const result = (r: D1Result, q: Descriptor) => ({
@@ -112,8 +138,8 @@ export function createD1Db(binding: D1Database) {
         if (!info.results.some(c => c.name === alter[2])) throw new Error('Coluna D1 ausente; aplique uma migração versionada.');
         return { rows: [], rowCount: 0 };
       }
-      const missingCpfHmacTables = await loadMissingCpfHmacTables(binding);
-      return result(await prepared(descriptor, missingCpfHmacTables).all(), descriptor);
+      const missingColumnsByTable = await loadMissingOptionalColumns(binding);
+      return result(await prepared(descriptor, missingColumnsByTable).all(), descriptor);
     };
     return Object.assign(descriptor, {
       then(resolve: any, reject: any) { execution ??= run(); return execution.then(resolve, reject); },
@@ -121,8 +147,8 @@ export function createD1Db(binding: D1Database) {
   };
   client.transaction = async (queries: Descriptor[]) => {
     if (queries.length > 40) throw new Error('Lote D1 excede o limite seguro de 40 consultas; nenhuma gravação foi executada.');
-    const missingCpfHmacTables = await loadMissingCpfHmacTables(binding);
-    const results = await binding.batch(queries.map(q => prepared(q, missingCpfHmacTables)));
+    const missingColumnsByTable = await loadMissingOptionalColumns(binding);
+    const results = await binding.batch(queries.map(q => prepared(q, missingColumnsByTable)));
     return results.map((r, i) => result(r, queries[i]));
   };
   const db = drizzle(client, { schema });
