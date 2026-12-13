@@ -14,6 +14,10 @@
 //  - Rodapé fixo com linha de 2 pt e IMPRESSÃO em America/Sao_Paulo.
 //  - Cabeçalho institucional e cabeçalho de tabela repetidos nas páginas extras.
 import { decryptFieldSafe } from "../db/pii-crypto.js";
+import {
+  formatBancaCandidateName,
+  groupBancaCandidatesByInstructor,
+} from "./_banca-list.js";
 
 export interface BancaCloseScheduleInfo {
   code?: string | null;
@@ -103,25 +107,6 @@ const escHtml = (s: unknown): string =>
 
 const candidateCategory = (c: BancaCloseCandidate): string =>
   (c.scheduledCategory || c.intendedCategory || "OUTROS").toUpperCase();
-
-const sortedCandidates = (candidates: BancaCloseCandidate[]) =>
-  [...candidates].sort((a, b) => {
-    const nameA = (a.socialName || a.studentName || "").toUpperCase();
-    const nameB = (b.socialName || b.studentName || "").toUpperCase();
-    return nameA.localeCompare(nameB, "pt-BR");
-  });
-
-/** Nome do instrutor | Placa: XXX (linha secundária da célula de nome). */
-const instructorLine = (c: BancaCloseCandidate): string => {
-  const parts: string[] = [];
-  if (c.instructor) parts.push(String(c.instructor).toUpperCase());
-  if (c.vehiclePlate) parts.push(`PLACA: ${String(c.vehiclePlate).toUpperCase()}`);
-  let line = parts.join(" | ");
-  if (c.semDuploComando && (c.scheduledCategory || c.intendedCategory || "").toUpperCase().includes("B")) {
-    line = line ? `${line} | SDC` : "SDC";
-  }
-  return line;
-};
 
 async function loadPdfkit(): Promise<any> {
   // @ts-ignore pdfkit não publica tipos; import dinâmico de módulo CJS.
@@ -316,10 +301,25 @@ export async function buildBancaPdf(
     return y + h;
   };
 
-  const ROW_H = 7 * MM; // ~7 mm
+  const ROW_H = 5.2 * MM; // ~5,2 mm (linha única mais compacta)
+  const SUBHEADER_H = 13; // ~4,6 mm (faixa do instrutor | placa)
   const BOX = 2.5 * MM; // ~2,5 mm
 
-  const drawRow = (y: number, c: BancaCloseCandidate, index: number): void => {
+  const drawInstructorHeader = (y: number, header: string): number => {
+    doc.save();
+    doc.rect(M, y, CW, SUBHEADER_H).fillAndStroke("#f3f4f6", BLACK);
+    doc.lineWidth(1).strokeColor(BLACK);
+    const labelSize = fitSize(doc, header, "Helvetica-Bold", 7.5, 5.5, CW - 8);
+    doc.font("Helvetica-Bold").fontSize(labelSize).fillColor(BLACK)
+      .text(fit(doc, header, "Helvetica-Bold", labelSize, CW - 8), M + 4, y + (SUBHEADER_H - labelSize) / 2 + 0.5, {
+        width: CW - 8,
+        lineBreak: false,
+      });
+    doc.restore();
+    return y + SUBHEADER_H;
+  };
+
+  const drawRow = (y: number, c: BancaCloseCandidate, index: number, category: string): void => {
     const x0 = M;
     doc.lineWidth(1).strokeColor(BLACK);
 
@@ -332,40 +332,25 @@ export async function buildBancaPdf(
 
     // #
     doc.font("Helvetica-Bold").fontSize(7.5).fillColor(BLACK)
-      .text(String(index + 1), x0, y + (ROW_H - 8) / 2, {
+      .text(String(index + 1), x0, y + (ROW_H - 7.5) / 2, {
         width: widths[0], align: "center", lineBreak: false,
       });
 
     // CPF
     const cpfX = x0 + widths[0];
     doc.font("Helvetica-Bold").fontSize(7.5)
-      .text(cpfDigits(c.cpf), cpfX + 2, y + (ROW_H - 8) / 2, {
+      .text(cpfDigits(c.cpf), cpfX + 2, y + (ROW_H - 7.5) / 2, {
         width: widths[1] - 4, lineBreak: false,
       });
 
-    // Nome (2 linhas) + instrutor | placa
+    // Nome do candidato em linha única (com " | SDC" ao lado quando aplicável)
     const nameX = cpfX + widths[1];
     const nameW = widths[2] - 4;
-    const nameText = fit(
-      doc,
-      (c.socialName || c.studentName || "-").toUpperCase(),
-      "Helvetica-Bold",
-      8,
-      nameW,
-    );
-    doc.font("Helvetica-Bold").fontSize(8).fillColor(BLACK)
-      .text(nameText, nameX + 2, y + 3, { width: nameW, lineBreak: false });
-
-    const detail = instructorLine(c);
-    if (detail) {
-      // Nome completo do instrutor + " | PLACA: XXX" — reduz a fonte até caber
-      // inteiro (só trunca em último caso), garantindo o nome completo na linha.
-      const detailSize = fitSize(doc, detail, "Helvetica", 6.5, 4.5, nameW);
-      const detailText = fit(doc, detail, "Helvetica", detailSize, nameW);
-      doc.font("Helvetica").fontSize(detailSize).fillColor(SUBTITLE_GRAY)
-        .text(detailText, nameX + 2, y + 12, { width: nameW, lineBreak: false });
-      doc.fillColor(BLACK);
-    }
+    const candidateLabel = formatBancaCandidateName(c, category);
+    const nameSize = fitSize(doc, candidateLabel, "Helvetica-Bold", 8, 6, nameW);
+    const nameText = fit(doc, candidateLabel, "Helvetica-Bold", nameSize, nameW);
+    doc.font("Helvetica-Bold").fontSize(nameSize).fillColor(BLACK)
+      .text(nameText, nameX + 2, y + (ROW_H - nameSize) / 2, { width: nameW, lineBreak: false });
 
     // Quadradinhos de marcação (FALT. / APTO / INAP.)
     for (let i = 3; i <= 5; i++) {
@@ -387,9 +372,8 @@ export async function buildBancaPdf(
   drawFooter();
   y = drawBancaInfo(y);
 
-  const sorted = sortedCandidates(candidates);
   const order = ["A", "B", "C", "D", "E"];
-  const categories = [...new Set(sorted.map(candidateCategory))].sort((a, b) => {
+  const categories = [...new Set(candidates.map(candidateCategory))].sort((a, b) => {
     const ia = order.indexOf(a);
     const ib = order.indexOf(b);
     return (ia === -1 ? 99 : ia) - (ib === -1 ? 99 : ib);
@@ -403,20 +387,30 @@ export async function buildBancaPdf(
   };
 
   for (const category of categories) {
-    const list = sorted.filter(c => candidateCategory(c) === category);
-    // Evita título isolado no fim da página (título + cabeçalho + 2 linhas).
-    if (y + 23 + 14 + 2 * ROW_H > BODY_BOTTOM) y = newPage();
+    const list = candidates.filter(c => candidateCategory(c) === category);
+    const groups = groupBancaCandidatesByInstructor(list, category);
+    // Evita título isolado no fim da página (título + cabeçalho + subgrupo + 1 linha).
+    if (y + 23 + 14 + SUBHEADER_H + ROW_H > BODY_BOTTOM) y = newPage();
 
     y = drawCategoryTitle(y, `Categoria ${category} — ${list.length} candidato(s)`);
     y = drawTableHeader(y);
 
-    for (let i = 0; i < list.length; i++) {
-      if (y + ROW_H > BODY_BOTTOM) {
+    for (const group of groups) {
+      if (y + SUBHEADER_H + ROW_H > BODY_BOTTOM) {
         y = newPage();
-        y = drawTableHeader(y); // repete o cabeçalho da tabela
+        y = drawTableHeader(y);
       }
-      drawRow(y, list[i], i);
-      y += ROW_H;
+      y = drawInstructorHeader(y, group.header);
+
+      for (const { candidate, index } of group.items) {
+        if (y + ROW_H > BODY_BOTTOM) {
+          y = newPage();
+          y = drawTableHeader(y); // repete o cabeçalho da tabela
+          y = drawInstructorHeader(y, group.header); // repete o instrutor atual
+        }
+        drawRow(y, candidate, index, category);
+        y += ROW_H;
+      }
     }
     y += 10;
   }

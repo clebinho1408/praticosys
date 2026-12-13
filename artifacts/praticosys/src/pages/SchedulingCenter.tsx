@@ -4,6 +4,7 @@ import React, { useEffect, useState } from 'react';
 import { api } from '../services/api';
 import { specialExamLabel, receiptInstructor } from '../../../../functions/_cnh-exam-modality';
 import { bancaCloseInstant } from '../../../../functions/_banca-status';
+import { formatBancaCandidateName, groupBancaCandidatesByInstructor } from '../../../../functions/_banca-list';
 import { ExamRequest, ExamSchedule, ExamLocation, ExamType, Examiner, ExamStatus, SystemSettings, User, UserRole, BlockedDate, RequestSource, City, DrivingSchool } from '../types';
 import { isDateBlocked, isDateInPast } from '../lib/dateBlocking';
 import { cnhBancaSuggestions, type CnhBancaCommitment } from '../lib/cnhBancaRotation';
@@ -1558,6 +1559,7 @@ Estamos confirmando sua presença na Prova Prática *(Categoria {CATEGORIA})* [C
                                 const nameB = (b.socialName || b.studentName || '').toUpperCase();
                                 return nameA.localeCompare(nameB, 'pt-BR');
                             });
+                        const instructorGroups = groupBancaCandidatesByInstructor(students, cat);
                         const canManageThisSchedule = selectedSchedule.status === 'OPEN' || (selectedSchedule.status === 'CLOSED' && canBypassClosingRule);
                         if (students.length === 0 && !canManageThisSchedule) return null;
                         
@@ -1878,7 +1880,7 @@ th{background-color:#e0e0e0;font-weight:bold;text-align:left;font-size:11px;}
                                 </div>
 
                                 {/* TABELA ORIGINAL (Apenas Impressão - COM as colunas de marcação) */}
-                                <table className="hidden print:table w-full text-left border-collapse table-fixed" style={{fontSize:'8.5pt', lineHeight:'1.1'}}>
+                                <table className="hidden print:table w-full text-left border-collapse table-fixed" style={{fontSize:'8pt', lineHeight:'1.05'}}>
                                     <thead className="border-2 border-black">
                                         <tr className="bg-white text-black font-bold border-b-2 border-black">
                                             <th className="px-1 py-0.5 w-[22px] text-center border-r border-black uppercase" style={{fontSize:'7.5pt'}}>#</th>
@@ -1891,25 +1893,29 @@ th{background-color:#e0e0e0;font-weight:bold;text-align:left;font-size:11px;}
                                         </tr>
                                     </thead>
                                     <tbody className="divide-y divide-black border-2 border-black">
-                                        {students.map((req, idx) => (
-                                            <tr key={req.id} className="border-b border-black print:!text-black">
-                                                <td className="px-1 py-0.5 text-center font-bold border-r border-black" style={{fontSize:'7.5pt'}}>{idx + 1}</td>
-                                                <td className="px-1 py-0.5 font-bold border-r border-black" style={{fontSize:'7.5pt'}}>{req.cpf}</td>
-                                                <td className="px-1 py-0.5 border-r border-black">
-                                                    <div className="font-bold uppercase truncate" style={{fontSize:'8pt'}}>{req.socialName || req.studentName}</div>
-                                                    {(req.instructor || req.vehiclePlate) && (
-                                                        <div className="font-normal uppercase leading-tight text-gray-800 truncate" style={{fontSize:'6.5pt'}}>
-                                                            {req.instructor && req.instructor}
-                                                            {req.instructor && req.vehiclePlate && ' | '}
-                                                            {req.vehiclePlate && `Placa: ${req.vehiclePlate}`}{(req as any).semDuploComando && (req.scheduledCategory || req.intendedCategory || '').includes('B') ? ' · SDC' : ''}
-                                                        </div>
-                                                    )}
-                                                </td>
-                                                <td className="px-1 py-0.5 border-r border-black"><div className="w-3 h-3 border-2 border-black mx-auto rounded-sm"></div></td>
-                                                <td className="px-1 py-0.5 border-r border-black"><div className="w-3 h-3 border-2 border-black mx-auto rounded-sm"></div></td>
-                                                <td className="px-1 py-0.5 border-r border-black"><div className="w-3 h-3 border-2 border-black mx-auto rounded-sm"></div></td>
-                                                <td className="px-1 py-0.5 border-black"></td>
-                                            </tr>
+                                        {instructorGroups.map(group => (
+                                            <React.Fragment key={group.header}>
+                                                <tr className="bg-gray-100 border-b border-black print:!text-black">
+                                                    <td colSpan={7} className="px-1.5 py-0.5 font-bold uppercase border-black" style={{fontSize:'7.5pt', lineHeight:'1.1'}}>
+                                                        {group.header}
+                                                    </td>
+                                                </tr>
+                                                {group.items.map(({ candidate: req, index }) => (
+                                                    <tr key={req.id} className="border-b border-black print:!text-black">
+                                                        <td className="px-1 py-[1.5px] text-center font-bold border-r border-black leading-tight" style={{fontSize:'7.5pt'}}>{index + 1}</td>
+                                                        <td className="px-1 py-[1.5px] font-bold border-r border-black leading-tight" style={{fontSize:'7.5pt'}}>{req.cpf}</td>
+                                                        <td className="px-1 py-[1.5px] border-r border-black leading-tight">
+                                                            <div className="font-bold uppercase truncate" style={{fontSize:'8pt'}}>
+                                                                {formatBancaCandidateName(req, cat)}
+                                                            </div>
+                                                        </td>
+                                                        <td className="px-1 py-[1.5px] border-r border-black"><div className="w-2.5 h-2.5 border-[1.5px] border-black mx-auto rounded-sm"></div></td>
+                                                        <td className="px-1 py-[1.5px] border-r border-black"><div className="w-2.5 h-2.5 border-[1.5px] border-black mx-auto rounded-sm"></div></td>
+                                                        <td className="px-1 py-[1.5px] border-r border-black"><div className="w-2.5 h-2.5 border-[1.5px] border-black mx-auto rounded-sm"></div></td>
+                                                        <td className="px-1 py-[1.5px] border-black"></td>
+                                                    </tr>
+                                                ))}
+                                            </React.Fragment>
                                         ))}
                                     </tbody>
                                 </table>
