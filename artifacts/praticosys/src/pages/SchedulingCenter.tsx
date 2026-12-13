@@ -1912,22 +1912,22 @@ th{background-color:#e0e0e0;font-weight:bold;text-align:left;font-size:11px;}
                                                     const candidatePlate = getBancaCandidatePlate(req, cat);
                                                     return (
                                                     <tr key={req.id} className="border-b border-black print:!text-black">
-                                                        <td className="px-1 py-[0.5px] text-center font-bold border-r border-black leading-none tabular-nums" style={{fontSize:'7.5pt'}}>{index + 1}</td>
-                                                        <td className="px-1 py-[0.5px] font-bold border-r border-black leading-none tabular-nums whitespace-nowrap" style={{fontSize:'7.5pt'}}>{req.cpf}</td>
-                                                        <td className="px-1 py-[0.5px] border-r border-black leading-none">
-                                                            <div className="uppercase truncate" style={{fontSize:'8pt'}}>
+                                                        <td className="px-1 py-1 text-center font-bold border-r border-black leading-normal tabular-nums" style={{fontSize:'8pt'}}>{index + 1}</td>
+                                                        <td className="px-1.5 py-1 font-bold border-r border-black leading-normal tabular-nums whitespace-nowrap" style={{fontSize:'8pt'}}>{req.cpf}</td>
+                                                        <td className="px-1.5 py-1 border-r border-black leading-normal">
+                                                            <div className="uppercase truncate" style={{fontSize:'8.5pt'}}>
                                                                 <span className="font-bold">{parts.name}</span>
                                                                 {parts.suffix && (
-                                                                    <span className="font-bold ml-1">
+                                                                    <span className="font-bold ml-1.5">
                                                                         {parts.suffix}
                                                                     </span>
                                                                 )}
                                                             </div>
                                                         </td>
-                                                        <td className="px-1 py-[0.5px] text-center font-bold border-r border-black leading-none uppercase tabular-nums whitespace-nowrap" style={{fontSize:'7.5pt'}}>{candidatePlate}</td>
-                                                        <td className="px-1 py-[0.5px] border-r border-black"><div className="w-[9px] h-[9px] border-[1.5px] border-black mx-auto rounded-[1px]"></div></td>
-                                                        <td className="px-1 py-[0.5px] border-r border-black"><div className="w-[9px] h-[9px] border-[1.5px] border-black mx-auto rounded-[1px]"></div></td>
-                                                        <td className="px-1 py-[0.5px] border-black"></td>
+                                                        <td className="px-1.5 py-1 text-center font-bold border-r border-black leading-normal uppercase tabular-nums whitespace-nowrap" style={{fontSize:'8pt'}}>{candidatePlate}</td>
+                                                        <td className="px-1 py-1 border-r border-black"><div className="w-[11px] h-[11px] border-[1.5px] border-black mx-auto rounded-[1px]"></div></td>
+                                                        <td className="px-1 py-1 border-r border-black"><div className="w-[11px] h-[11px] border-[1.5px] border-black mx-auto rounded-[1px]"></div></td>
+                                                        <td className="px-1 py-1 border-black"></td>
                                                     </tr>
                                                     );
                                                 })}

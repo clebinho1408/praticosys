@@ -377,9 +377,9 @@ export async function buildBancaPdf(
     return y + h;
   };
 
-  const ROW_H = 4.3 * MM; // ~4,3 mm (linha única compacta)
-  const SUBHEADER_H = 12.0; // ~4,2 mm (faixa do instrutor)
-  const BOX = 2.4 * MM; // ~2,4 mm (equivalente a w-[9px] h-[9px])
+  const ROW_H = 5.8 * MM; // ~5,8 mm (linha espaçosa e confortável)
+  const SUBHEADER_H = 14.0; // ~4,9 mm (faixa do instrutor)
+  const BOX = 2.8 * MM; // ~2,8 mm (quadradinho proporcional)
 
   const drawInstructorHeader = (y: number, header: string): number => {
     doc.save();
