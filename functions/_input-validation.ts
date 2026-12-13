@@ -270,6 +270,7 @@ const ROUTE_SCHEMAS: Record<string, z.ZodTypeAny> = {
   requests: requestSchema,
   'schedule-slots': scheduleSlotSchema,
   users: userSchema,
+  'users/reset-password': userSchema,
   cities: citySchema,
   'blocked-dates': blockedDateSchema,
   schedules: scheduleSchema,

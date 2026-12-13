@@ -267,7 +267,7 @@ export async function accessPolicy(db: any, schema: any, user: any) {
     if (route === 'users/change-own-password' && method === 'POST') return;
     if (user.forcePasswordChange) throw new AccessDenied(403, 'Troque sua senha inicial antes de continuar.');
     const read = method === 'GET' || method === 'HEAD';
-    if (['users', 'backups', 'risk-area'].includes(route) && user.role !== 'ADMIN') throw new AccessDenied();
+    if (['users', 'users/reset-password', 'backups', 'risk-area'].includes(route) && user.role !== 'ADMIN') throw new AccessDenied();
     if (route === 'cnh-logs' && user.role !== 'ADMIN') throw new AccessDenied();
     if (!globalReader && !await hasValidLink()) throw new AccessDenied();
     if (read) return;
@@ -276,7 +276,7 @@ export async function accessPolicy(db: any, schema: any, user: any) {
       if (user.role !== 'ADMIN') throw new AccessDenied();
       return;
     }
-    if (['cities', 'blocked-dates', 'exam-locations', 'backups', 'risk-area', 'users'].includes(route)) {
+    if (['cities', 'blocked-dates', 'exam-locations', 'backups', 'risk-area', 'users', 'users/reset-password'].includes(route)) {
       if (user.role !== 'ADMIN') throw new AccessDenied();
       if (route === 'risk-area' && body.confirmation !== 'APAGAR DADOS OPERACIONAIS') throw new AccessDenied(409, 'Confirme a exclusão dos dados operacionais.');
       if (route === 'backups' && (body.payload !== undefined || body.backupId) && body.confirmation !== 'RESTAURAR BACKUP') throw new AccessDenied(409, 'Confirme a restauração do backup.');
@@ -436,7 +436,7 @@ export async function accessPolicy(db: any, schema: any, user: any) {
 export function sanitizeMutation(route: string, body: any, schema: any) {
   if (!body || typeof body !== 'object' || Array.isArray(body)) throw new AccessDenied(400, 'Corpo inválido.');
   let fields: string[] | undefined;
-  if (route === 'users') fields = ['id', ...userFields, 'confirmSessionRevocation'];
+  if (route === 'users' || route === 'users/reset-password') fields = ['id', ...userFields, 'confirmSessionRevocation'];
   if (route === 'settings') fields = [...settingsFields, 'riskAreaKey', 'enableEmailNotifications', 'enableSmsNotifications', 'createdAt', 'updatedAt'];
   if (route === 'requests') fields = [
     'id', 'studentName', 'socialName', 'cpf', 'phone', 'email', 'address', 'city',

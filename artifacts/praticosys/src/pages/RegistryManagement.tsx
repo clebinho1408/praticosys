@@ -235,12 +235,21 @@ const UsersManager: React.FC<{ user: User }> = ({ user }) => {
           onConfirm: async () => {
               const temporaryPassword = crypto.randomUUID();
               try {
-                const res = await api.resetUserPassword(id, temporaryPassword);
+                let res: any;
+                try {
+                  res = await api.resetUserPassword(id, temporaryPassword);
+                } catch {
+                  res = await api.updateUser(id, {
+                    password: temporaryPassword,
+                    forcePasswordChange: true,
+                    confirmSessionRevocation: true,
+                  } as any);
+                }
                 fetchData();
-                if (res.emailSent) {
+                if (res?.emailSent) {
                   alert(`✅ Nova senha temporária gerada e enviada com sucesso!\n\nDestinatário (Contato & Segurança):\n📧 ${res.emailTarget || email}\n\nSenha temporária:\n${temporaryPassword}\n\nTodos os acessos anteriores foram encerrados e o usuário deverá cadastrar uma nova senha no primeiro acesso.`);
-                } else if (res.emailTarget || email) {
-                  alert(`⚠️ Senha temporária gerada com sucesso:\n${temporaryPassword}\n\nPorém não foi possível enviar o e-mail (${res.emailMessage || 'verifique as configurações de e-mail'}).\nVocê pode informar a senha temporária acima ao usuário.`);
+                } else if (res?.emailTarget || email) {
+                  alert(`⚠️ Senha temporária gerada com sucesso:\n${temporaryPassword}\n\nPorém não foi possível enviar o e-mail (${res?.emailMessage || 'verifique as configurações de e-mail'}).\nVocê pode informar a senha temporária acima ao usuário.`);
                 } else {
                   alert(`🔑 Senha temporária gerada:\n${temporaryPassword}\n\nEste usuário não possui e-mail cadastrado na aba Contato & Segurança. Entregue esta senha ao usuário.`);
                 }
