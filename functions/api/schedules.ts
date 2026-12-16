@@ -11,10 +11,12 @@ import {
   examLocations,
   blockedDates,
   systemSettings,
+  cfcScheduleSlots,
 } from '../../db/schema.js';
 import { eq, and, desc, isNotNull, sql } from 'drizzle-orm';
 import { cnhBancaConflict } from '../_cnh-time-conflicts.js';
 import { syncCnhRotationBancasOnDb } from '../_cnh-auto-bancas.js';
+import { syncRotationOnCnhBancaUpdate } from '../_school-sync-propagation.js';
 import { calculateBancaStatus } from '../_banca-status.js';
 import { isD1 } from '../_d1.js';
 
@@ -192,6 +194,24 @@ export const onRequest: PagesFunction<{ DATABASE_URL: string }> = async ({ reque
         if (updates.time) dateTimeUpdate.scheduledTime = updates.time;
         await updateAllModuleTables(db, dateTimeUpdate, id);
       }
+      await syncRotationOnCnhBancaUpdate(
+        db,
+        {
+          drivingSchools,
+          examiners,
+          examSchedules,
+          cfcScheduleSlots,
+          cfcRequests,
+          cnhbrasilRequests,
+          pcdRequests,
+          blockedDates,
+          systemSettings,
+        },
+        {
+          previousBanca: original,
+          updatedBanca: current,
+        },
+      );
       await syncCnhRotationBancasOnDb(db, {
         drivingSchools,
         examSchedules,

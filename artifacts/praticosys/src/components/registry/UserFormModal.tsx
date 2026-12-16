@@ -91,6 +91,11 @@ export default function UserFormModal(props: Props) {
       focusField('permissions', target, 'Selecione ao menos um módulo para o Operador/Supervisor.');
       return;
     }
+    if (restrictedRole && value.allowedModules.includes('cnh') && examLocations.length > 0 && value.allowedLocationIds.length === 0) {
+      const target = document.getElementById(fieldId(`location-${examLocations[0].id}`))!;
+      focusField('permissions', target, 'Selecione ao menos um local em Locais de Acesso — CNH do Brasil.');
+      return;
+    }
     if (!editingUser && loginExists) {
       focusField('data', document.getElementById(fieldId('login'))!, 'Este login já está em uso.');
       return;
@@ -155,12 +160,12 @@ export default function UserFormModal(props: Props) {
               <div role="tabpanel" id={fieldId('panel-data')} aria-labelledby={fieldId('tab-data')}
                 data-user-tab="data" hidden={visibleTab !== 'data'} className="space-y-4">
                 <div>
-                  <label htmlFor={fieldId('name')} className="block text-sm font-medium mb-1">Nome Completo</label>
+                  <label htmlFor={fieldId('name')} className="block text-sm font-medium mb-1">Nome Completo <span className="text-red-500">*</span></label>
                   <input id={fieldId('name')} required type="text" className={inputStyle} value={value.name}
                     onChange={event => onChange({ ...value, name: event.target.value })} />
                 </div>
                 <div>
-                  <label htmlFor={fieldId('login')} className="block text-sm font-medium mb-1">Login (Usuário)</label>
+                  <label htmlFor={fieldId('login')} className="block text-sm font-medium mb-1">Login (Usuário) <span className="text-red-500">*</span></label>
                   <input id={fieldId('login')} required type="text" className={inputStyle} value={value.login}
                     onChange={onLoginChange} placeholder="apenas letras minúsculas" readOnly={!!editingUser}
                     title={editingUser ? 'Não é possível alterar o login' : 'Apenas letras minúsculas, sem espaço'} />
@@ -170,8 +175,8 @@ export default function UserFormModal(props: Props) {
                   Senha padrão será definida como: <strong>123456</strong>
                 </div>}
                 <div>
-                  <label htmlFor={fieldId('role')} className="block text-sm font-medium mb-1">Função</label>
-                  <select id={fieldId('role')} className={inputStyle} value={value.role}
+                  <label htmlFor={fieldId('role')} className="block text-sm font-medium mb-1">Função <span className="text-red-500">*</span></label>
+                  <select id={fieldId('role')} required className={inputStyle} value={value.role}
                     onChange={event => onChange({ ...value, role: event.target.value as UserRole })}>
                     <option value={UserRole.ADMIN}>Admin</option>
                     <option value={UserRole.SUPERVISOR}>Supervisor</option>
@@ -192,7 +197,7 @@ export default function UserFormModal(props: Props) {
               {restrictedRole && <div role="tabpanel" id={fieldId('panel-permissions')} aria-labelledby={fieldId('tab-permissions')}
                 data-user-tab="permissions" hidden={visibleTab !== 'permissions'} className="space-y-4">
                 <fieldset className="space-y-2 min-w-0">
-                  <legend className="text-sm font-medium mb-2">Módulos Permitidos</legend>
+                  <legend className="text-sm font-medium mb-2">Módulos Permitidos <span className="text-red-500">*</span></legend>
                   <div className="space-y-3 border rounded-lg p-3 bg-gray-50">
                     {(['cnh', 'cfc', 'pcd'] as OperatorModule[]).map(mod => (
                       <label key={mod} className="flex items-center gap-2 cursor-pointer select-none text-sm text-gray-700">
@@ -207,12 +212,11 @@ export default function UserFormModal(props: Props) {
                   {value.allowedModules.length === 0 && <p className="text-xs text-red-500">Selecione ao menos um módulo.</p>}
                 </fieldset>
                 {value.allowedModules.includes('cnh') && examLocations.length > 0 && <fieldset className="min-w-0">
-                  <legend className="text-sm font-medium mb-1">Locais de Acesso — CNH do Brasil</legend>
-                  <p className="text-xs text-gray-500 mb-2">Deixe em branco para liberar todos os locais.</p>
+                  <legend className="text-sm font-medium mb-1">Locais de Acesso — CNH do Brasil <span className="text-red-500">*</span></legend>
                   <div className="space-y-3 border rounded-lg p-3 bg-gray-50 max-h-40 overflow-y-auto">
                     {examLocations.map(loc => (
                       <label key={loc.id} className="flex items-center gap-2 cursor-pointer select-none text-sm text-gray-700">
-                        <input type="checkbox" checked={value.allowedLocationIds.includes(loc.id)}
+                        <input id={fieldId(`location-${loc.id}`)} type="checkbox" checked={value.allowedLocationIds.includes(loc.id)}
                           onChange={event => onChange({ ...value, allowedLocationIds: event.target.checked
                             ? [...value.allowedLocationIds, loc.id] : value.allowedLocationIds.filter(locationId => locationId !== loc.id) })}
                           className="h-4 w-4 accent-blue-600 shrink-0" />
@@ -220,13 +224,14 @@ export default function UserFormModal(props: Props) {
                       </label>
                     ))}
                   </div>
+                  {value.allowedLocationIds.length === 0 && <p className="text-xs text-red-500 mt-1">Selecione ao menos um local de acesso.</p>}
                 </fieldset>}
               </div>}
               <div role="tabpanel" id={fieldId('panel-contact')} aria-labelledby={fieldId('tab-contact')}
                 data-user-tab="contact" hidden={visibleTab !== 'contact'} className="space-y-4">
                 <div>
-                  <label htmlFor={fieldId('email')} className="block text-sm font-medium mb-1">E-mail</label>
-                  <input id={fieldId('email')} type="email" className={inputStyle} value={value.email}
+                  <label htmlFor={fieldId('email')} className="block text-sm font-medium mb-1">E-mail <span className="text-red-500">*</span></label>
+                  <input id={fieldId('email')} required type="email" className={inputStyle} value={value.email}
                     onChange={event => onChange({ ...value, email: event.target.value })} placeholder="exemplo@email.com" />
                 </div>
                 <label className="flex items-start gap-3 cursor-pointer select-none p-3 rounded-lg border border-gray-200 hover:bg-gray-50 transition-colors">

@@ -3,6 +3,7 @@ import {
   businessDate,
   isCalendarDate,
   isValidScaleTime,
+  normalizeExpiredProvisionalActivation,
   normalizeScaleTime,
   resolveSchoolScaleForDate,
 } from './_school-schedule.js';
@@ -29,6 +30,7 @@ export interface SchoolSyncTables {
   cfcScheduleSlots: any;
   cfcRequests: any;
   cnhbrasilRequests: any;
+  pcdRequests?: any;
   blockedDates: any;
   systemSettings: any;
 }
@@ -67,12 +69,22 @@ function resolveExpectedPairsForDate(
   school: any,
   date: string,
   resolveExaminerId: (idOrName?: string | null) => string,
+  today: string,
 ): { kind: 'PAUSED' | 'INACTIVE' | 'WEEKLY_SLOTS' | 'PROVISIONAL_DATES' | 'ROTATION_DATES'; pairs: ScaleSlotPair[] } {
+  // Uma Escala Provisória vencida nunca pode zerar a escala da autoescola: sem isso
+  // a data esperada vira "nenhuma vaga" e a sincronização apaga as provas já geradas.
+  const normalized = normalizeExpiredProvisionalActivation(
+    {
+      mainSchedule: school?.mainSchedule ?? null,
+      provisionalSchedule: school?.provisionalSchedule ?? null,
+    },
+    today,
+  );
   const resolved = resolveSchoolScaleForDate(
     {
       examRotation: Boolean(school?.examRotation),
-      mainSchedule: school?.mainSchedule ?? null,
-      provisionalSchedule: school?.provisionalSchedule ?? null,
+      mainSchedule: normalized.mainSchedule ?? null,
+      provisionalSchedule: normalized.provisionalSchedule ?? null,
     },
     date,
   );
@@ -259,8 +271,8 @@ export async function syncDerivedSchedulesOnSchoolUpdate(
   for (const date of [...datesToCheck].sort()) {
     const dateSlots = slotsByDate.get(date) ?? [];
     const dateReqs = reqsByDate.get(date) ?? [];
-    const prevSpec = resolveExpectedPairsForDate(currentSchool, date, resolveExaminerId);
-    const nextSpec = resolveExpectedPairsForDate(updatedSchool, date, resolveExaminerId);
+    const prevSpec = resolveExpectedPairsForDate(currentSchool, date, resolveExaminerId, today);
+    const nextSpec = resolveExpectedPairsForDate(updatedSchool, date, resolveExaminerId, today);
 
     // Atualiza solicitações de alunos (solicitacoes_cfc) quando houve troca inequívoca de examinador/horário
     if (dateReqs.length > 0 && canonicalPairsKey(prevSpec.pairs) !== canonicalPairsKey(nextSpec.pairs)) {
@@ -364,6 +376,47 @@ export async function syncDerivedSchedulesOnSchoolUpdate(
     }
   }
 
+  function findMatchedRotationEntryForBancaLink(
+    link: AutoCnhBancaLink,
+    bancaDate: string,
+    bancaTime: string,
+  ): { entry: any | undefined; prevEntry: any | null } {
+    const prevEntries: any[] = Array.isArray(currentSchool?.mainSchedule?.rotationEntries)
+      ? currentSchool.mainSchedule.rotationEntries
+      : [];
+    const nextEntries: any[] = Array.isArray(updatedSchool?.mainSchedule?.rotationEntries)
+      ? updatedSchool.mainSchedule.rotationEntries
+      : [];
+
+    if (link.entryId) {
+      const prevById = prevEntries.find(e => e && e.id === link.entryId) ?? null;
+      const nextById = nextEntries.find(e => e && e.id === link.entryId);
+      if (nextById) {
+        return { entry: nextById, prevEntry: prevById };
+      }
+      if (prevById) {
+        // O usuário excluiu esta linha do Cronograma; não reaproveitar outra linha aleatória.
+        return { entry: undefined, prevEntry: prevById };
+      }
+    }
+
+    const prevMatched =
+      prevEntries.find(e => e && dateOnly(e.date) === bancaDate && normalizeScaleTime(e.time) === bancaTime) ??
+      prevEntries.find(e => e && dateOnly(e.date) === bancaDate) ??
+      null;
+    if (prevMatched?.id) {
+      const nextByPrevId = nextEntries.find(e => e && e.id === prevMatched.id);
+      if (nextByPrevId) {
+        return { entry: nextByPrevId, prevEntry: prevMatched };
+      }
+    }
+
+    const fallback =
+      nextEntries.find(e => e && dateOnly(e.date) === bancaDate && normalizeScaleTime(e.time) === bancaTime) ??
+      nextEntries.find(e => e && dateOnly(e.date) === bancaDate);
+    return { entry: fallback, prevEntry: prevMatched };
+  }
+
   // ── 2. Sincronizar bancas CNH auto-criadas vinculadas a esta autoescola ─────
   const rawPrevLinks: AutoCnhBancaLink[] = Array.isArray(currentSchool?.mainSchedule?.autoCnhBancaLinks)
     ? currentSchool.mainSchedule.autoCnhBancaLinks
@@ -407,9 +460,6 @@ export async function syncDerivedSchedulesOnSchoolUpdate(
         : []
       ).filter(isCalendarDate),
     );
-    const rotationEntries: any[] = Array.isArray(updatedSchool?.mainSchedule?.rotationEntries)
-      ? updatedSchool.mainSchedule.rotationEntries
-      : [];
 
     const nextLinks: AutoCnhBancaLink[] = [];
     let linksChanged = false;
@@ -425,29 +475,35 @@ export async function syncDerivedSchedulesOnSchoolUpdate(
       const bancaTime = normalizeScaleTime(banca.time);
       const effectiveStatus = calculateScheduleStatus(bancaDate, bancaTime, banca.status, now);
 
-      if (!isCalendarDate(bancaDate) || bancaDate < today || banca.status !== 'OPEN' || effectiveStatus !== 'OPEN') {
+      if (
+        !isCalendarDate(bancaDate) ||
+        bancaDate < today ||
+        banca.status === 'CANCELLED' ||
+        banca.status === 'CONCLUDED' ||
+        effectiveStatus === 'CONCLUDED'
+      ) {
         nextLinks.push(link);
         continue;
       }
 
       const activeRequests = activeCnhCountBySchedule.get(banca.id) ?? 0;
+      const { entry: matchedEntry, prevEntry } = findMatchedRotationEntryForBancaLink(link, bancaDate, bancaTime);
+      const entryDate = matchedEntry ? dateOnly(matchedEntry.date) : '';
+      const entryTime = matchedEntry ? normalizeScaleTime(matchedEntry.time) : '';
+
       const dateIsActive =
         schoolEligible &&
-        !pausedSet.has(bancaDate) &&
-        !suppressedSet.has(bancaDate) &&
-        !isSystemDateBlockedForRotation(bancaDate, blockedRows, settingsRow).blocked;
+        isCalendarDate(entryDate) &&
+        entryDate >= today &&
+        !pausedSet.has(entryDate) &&
+        !suppressedSet.has(entryDate) &&
+        !isSystemDateBlockedForRotation(entryDate, blockedRows, settingsRow).blocked;
 
-      const matchedEntry = dateIsActive
-        ? rotationEntries.find(e => e && dateOnly(e.date) === bancaDate && link.entryId && e.id === link.entryId) ??
-          rotationEntries.find(e => e && dateOnly(e.date) === bancaDate)
-        : undefined;
-
-      const resolvedEx = matchedEntry ? resolveExaminer(matchedEntry.examiner) : null;
-      const entryTime = matchedEntry ? normalizeScaleTime(matchedEntry.time) : '';
-      const entryValid = Boolean(matchedEntry && resolvedEx && isValidScaleTime(entryTime));
+      const resolvedEx = matchedEntry && dateIsActive ? resolveExaminer(matchedEntry.examiner) : null;
+      const entryValid = Boolean(matchedEntry && dateIsActive && resolvedEx && isValidScaleTime(entryTime));
 
       if (!entryValid) {
-        if (activeRequests === 0) {
+        if (banca.status === 'OPEN' && effectiveStatus === 'OPEN' && activeRequests === 0) {
           await db.delete(tables.examSchedules).where(eq(tables.examSchedules.id, banca.id));
           allBancas.splice(bancaIdx, 1);
           deletedBancaIds.push(banca.id);
@@ -458,11 +514,30 @@ export async function syncDerivedSchedulesOnSchoolUpdate(
         continue;
       }
 
-      const currentExaminerIds = Array.isArray(banca.examinerIds) ? banca.examinerIds : [];
-      const sameExaminer = currentExaminerIds.length === 1 && currentExaminerIds[0] === resolvedEx.id;
-      const sameTime = bancaTime === entryTime;
+      const currentExaminerIds: string[] = Array.isArray(banca.examinerIds) ? banca.examinerIds : [];
+      const prevExaminerId = prevEntry ? resolveExaminerId(prevEntry.examiner) : '';
+      const examinerChangedInEntry = Boolean(prevExaminerId && prevExaminerId !== resolvedEx.id);
 
-      if (sameExaminer && sameTime) {
+      let targetExaminerIds: string[];
+      if (currentExaminerIds.length === 1 && currentExaminerIds[0] === resolvedEx.id) {
+        targetExaminerIds = currentExaminerIds;
+      } else if (
+        currentExaminerIds.length > 1 &&
+        currentExaminerIds.includes(resolvedEx.id) &&
+        !examinerChangedInEntry
+      ) {
+        targetExaminerIds = currentExaminerIds;
+      } else {
+        targetExaminerIds = [resolvedEx.id];
+      }
+
+      const sameDate = bancaDate === entryDate;
+      const sameTime = bancaTime === entryTime;
+      const sameExaminer =
+        currentExaminerIds.length === targetExaminerIds.length &&
+        targetExaminerIds.every((id, idx) => currentExaminerIds[idx] === id);
+
+      if (sameDate && sameTime && sameExaminer) {
         nextLinks.push({
           scheduleId: banca.id,
           date: bancaDate,
@@ -475,63 +550,53 @@ export async function syncDerivedSchedulesOnSchoolUpdate(
         continue;
       }
 
-      if (activeRequests === 0) {
-        const conflict =
-          !sameTime &&
-          cnhBancaConflict(
-            { type: 'COMMON', status: 'OPEN', date: bancaDate, time: entryTime },
-            allBancas.filter(b => b.id !== banca.id),
-          );
+      if (!sameDate || !sameTime) {
+        const conflict = cnhBancaConflict(
+          { type: 'COMMON', status: banca.status, date: entryDate, time: entryTime },
+          allBancas.filter(b => b.id !== banca.id),
+        );
         if (conflict) {
-          await db.delete(tables.examSchedules).where(eq(tables.examSchedules.id, banca.id));
-          allBancas.splice(bancaIdx, 1);
-          deletedBancaIds.push(banca.id);
-          linksChanged = true;
+          nextLinks.push(link);
           continue;
         }
-        const maxSlotsA = resolvedEx.defaultMaxSlotsA ?? settingsRow?.defaultMaxSlotsA ?? banca.maxSlotsA ?? 10;
-        const maxSlotsB = resolvedEx.defaultMaxSlotsB ?? settingsRow?.defaultMaxSlotsB ?? banca.maxSlotsB ?? 10;
-        await db
-          .update(tables.examSchedules)
-          .set({
-            examinerIds: [resolvedEx.id],
-            time: entryTime,
-            maxSlotsA,
-            maxSlotsB,
-          })
-          .where(eq(tables.examSchedules.id, banca.id));
-        allBancas[bancaIdx] = {
-          ...banca,
-          examinerIds: [resolvedEx.id],
-          time: entryTime,
-          maxSlotsA,
-          maxSlotsB,
-        };
-        updatedBancaIds.push(banca.id);
-        nextLinks.push({
-          scheduleId: banca.id,
-          date: bancaDate,
-          time: entryTime,
-          ...(matchedEntry.id ? { entryId: matchedEntry.id } : {}),
-        });
-        linksChanged = true;
-      } else if (sameTime) {
-        await db
-          .update(tables.examSchedules)
-          .set({ examinerIds: [resolvedEx.id] })
-          .where(eq(tables.examSchedules.id, banca.id));
-        allBancas[bancaIdx] = { ...banca, examinerIds: [resolvedEx.id] };
-        updatedBancaIds.push(banca.id);
-        nextLinks.push({
-          scheduleId: banca.id,
-          date: bancaDate,
-          time: bancaTime,
-          ...(matchedEntry.id ? { entryId: matchedEntry.id } : {}),
-        });
-        if (link.entryId !== matchedEntry.id) linksChanged = true;
-      } else {
-        nextLinks.push(link);
       }
+
+      const nextStatus = calculateScheduleStatus(entryDate, entryTime, banca.status, now);
+      const bancaUpdate: Record<string, any> = {
+        date: entryDate,
+        time: entryTime,
+        examinerIds: targetExaminerIds,
+        status: nextStatus,
+      };
+      if (activeRequests === 0 && !sameExaminer) {
+        bancaUpdate.maxSlotsA = resolvedEx.defaultMaxSlotsA ?? settingsRow?.defaultMaxSlotsA ?? banca.maxSlotsA ?? 10;
+        bancaUpdate.maxSlotsB = resolvedEx.defaultMaxSlotsB ?? settingsRow?.defaultMaxSlotsB ?? banca.maxSlotsB ?? 10;
+      }
+
+      await db.update(tables.examSchedules).set(bancaUpdate).where(eq(tables.examSchedules.id, banca.id));
+      allBancas[bancaIdx] = {
+        ...banca,
+        ...bancaUpdate,
+      };
+      updatedBancaIds.push(banca.id);
+
+      if (!sameDate || !sameTime) {
+        const reqUpdate: Record<string, any> = {};
+        if (!sameDate) reqUpdate.scheduledDate = entryDate;
+        if (!sameTime) reqUpdate.scheduledTime = entryTime;
+        const reqTables = [tables.cnhbrasilRequests, tables.cfcRequests, tables.pcdRequests].filter(Boolean);
+        for (const reqTable of reqTables) {
+          await db.update(reqTable).set(reqUpdate).where(eq(reqTable.scheduleId, banca.id));
+        }
+      }
+
+      nextLinks.push({
+        scheduleId: banca.id,
+        date: entryDate,
+        time: entryTime,
+        ...(matchedEntry.id ? { entryId: matchedEntry.id } : {}),
+      });
+      linksChanged = true;
     }
 
     if (linksChanged && updatedSchool.mainSchedule && typeof updatedSchool.mainSchedule === 'object') {
@@ -554,6 +619,343 @@ export async function syncDerivedSchedulesOnSchoolUpdate(
     updatedBancaIds,
     deletedBancaIds,
   };
+}
+
+export function findLinkedBancaConflictOnSchoolUpdate(input: {
+  currentSchool: any;
+  updatedSchool: any;
+  schedules: any[];
+  blockedDates?: any[];
+  systemSettings?: any;
+  today?: string;
+  now?: Date;
+}): string | null {
+  const now = input.now ?? new Date();
+  const today = input.today && isCalendarDate(input.today) ? input.today : businessDate(now);
+  const currentSchool = input.currentSchool;
+  const updatedSchool = input.updatedSchool;
+  const schoolEligible = isSchoolEligibleForCnhAutoBancas(updatedSchool);
+  if (!schoolEligible) return null;
+
+  const rawPrevLinks: AutoCnhBancaLink[] = Array.isArray(currentSchool?.mainSchedule?.autoCnhBancaLinks)
+    ? currentSchool.mainSchedule.autoCnhBancaLinks
+    : [];
+  const rawNextLinks: AutoCnhBancaLink[] = Array.isArray(updatedSchool?.mainSchedule?.autoCnhBancaLinks)
+    ? updatedSchool.mainSchedule.autoCnhBancaLinks
+    : [];
+  const combinedLinks: AutoCnhBancaLink[] = [];
+  const seen = new Set<string>();
+  for (const link of [...rawNextLinks, ...rawPrevLinks]) {
+    if (!link?.scheduleId || seen.has(link.scheduleId)) continue;
+    seen.add(link.scheduleId);
+    combinedLinks.push(link);
+  }
+  if (combinedLinks.length === 0) return null;
+
+  const prevEntries: any[] = Array.isArray(currentSchool?.mainSchedule?.rotationEntries)
+    ? currentSchool.mainSchedule.rotationEntries
+    : [];
+  const nextEntries: any[] = Array.isArray(updatedSchool?.mainSchedule?.rotationEntries)
+    ? updatedSchool.mainSchedule.rotationEntries
+    : [];
+  const pausedSet = new Set(
+    (Array.isArray(updatedSchool?.mainSchedule?.pausedDates) ? updatedSchool.mainSchedule.pausedDates : []).filter(
+      isCalendarDate,
+    ),
+  );
+  const suppressedSet = new Set(
+    (Array.isArray(updatedSchool?.mainSchedule?.suppressedRotationDates)
+      ? updatedSchool.mainSchedule.suppressedRotationDates
+      : []
+    ).filter(isCalendarDate),
+  );
+  const blockedDates = input.blockedDates ?? [];
+  const systemSettings = input.systemSettings ?? null;
+
+  for (const link of combinedLinks) {
+    const banca = (input.schedules ?? []).find(b => b?.id === link.scheduleId);
+    if (!banca) continue;
+    const bancaDate = dateOnly(banca.date);
+    const bancaTime = normalizeScaleTime(banca.time);
+    const effectiveStatus = calculateScheduleStatus(bancaDate, bancaTime, banca.status, now);
+    if (
+      !isCalendarDate(bancaDate) ||
+      bancaDate < today ||
+      banca.status === 'CANCELLED' ||
+      banca.status === 'CONCLUDED' ||
+      effectiveStatus === 'CONCLUDED'
+    ) {
+      continue;
+    }
+
+    let matchedEntry: any | undefined;
+    if (link.entryId) {
+      const prevById = prevEntries.find(e => e && e.id === link.entryId);
+      matchedEntry = nextEntries.find(e => e && e.id === link.entryId);
+      if (!matchedEntry && prevById) continue;
+    }
+    if (!matchedEntry) {
+      const prevMatched =
+        prevEntries.find(e => e && dateOnly(e.date) === bancaDate && normalizeScaleTime(e.time) === bancaTime) ??
+        prevEntries.find(e => e && dateOnly(e.date) === bancaDate);
+      if (prevMatched?.id) {
+        matchedEntry = nextEntries.find(e => e && e.id === prevMatched.id);
+      }
+    }
+    if (!matchedEntry) {
+      matchedEntry =
+        nextEntries.find(e => e && dateOnly(e.date) === bancaDate && normalizeScaleTime(e.time) === bancaTime) ??
+        nextEntries.find(e => e && dateOnly(e.date) === bancaDate);
+    }
+    if (!matchedEntry) continue;
+
+    const entryDate = dateOnly(matchedEntry.date);
+    const entryTime = normalizeScaleTime(matchedEntry.time);
+    if (
+      !isCalendarDate(entryDate) ||
+      entryDate < today ||
+      !isValidScaleTime(entryTime) ||
+      pausedSet.has(entryDate) ||
+      suppressedSet.has(entryDate) ||
+      isSystemDateBlockedForRotation(entryDate, blockedDates, systemSettings).blocked
+    ) {
+      continue;
+    }
+
+    if (bancaDate !== entryDate || bancaTime !== entryTime) {
+      const conflict = cnhBancaConflict(
+        { type: 'COMMON', status: banca.status, date: entryDate, time: entryTime },
+        (input.schedules ?? []).filter(b => b.id !== banca.id),
+      );
+      if (conflict) return conflict;
+    }
+  }
+
+  return null;
+}
+
+export interface PlannedSchoolRotationSyncFromBanca {
+  schoolId: string;
+  currentSchool: any;
+  updatedSchool: any;
+  mainSchedule: any;
+  entryId: string;
+}
+
+export function planRotationSyncOnCnhBancaUpdate(input: {
+  schools: any[];
+  previousBanca?: any;
+  updatedBanca: any;
+  createId?: () => string;
+}): { schoolUpdates: PlannedSchoolRotationSyncFromBanca[] } {
+  const { updatedBanca, previousBanca } = input;
+  if (!updatedBanca || updatedBanca.type !== 'COMMON' || updatedBanca.status === 'CANCELLED') {
+    return { schoolUpdates: [] };
+  }
+
+  const nextDate = dateOnly(updatedBanca.date);
+  const nextTime = normalizeScaleTime(updatedBanca.time);
+  if (!isCalendarDate(nextDate) || !isValidScaleTime(nextTime)) {
+    return { schoolUpdates: [] };
+  }
+
+  const prevDate = dateOnly(previousBanca?.date ?? updatedBanca.date);
+  const prevTime = normalizeScaleTime(previousBanca?.time ?? updatedBanca.time);
+  const nextExaminerIds: string[] = Array.isArray(updatedBanca.examinerIds)
+    ? updatedBanca.examinerIds.filter((id: any) => typeof id === 'string' && id.trim() !== '')
+    : [];
+  const createId = input.createId ?? (() => crypto.randomUUID());
+
+  const schoolUpdates: PlannedSchoolRotationSyncFromBanca[] = [];
+
+  for (const school of input.schools ?? []) {
+    if (!school?.mainSchedule || typeof school.mainSchedule !== 'object') continue;
+    const main = school.mainSchedule;
+    const rawLinks: AutoCnhBancaLink[] = Array.isArray(main.autoCnhBancaLinks) ? main.autoCnhBancaLinks : [];
+    const existingLink = rawLinks.find(l => l?.scheduleId === updatedBanca.id);
+
+    if (!existingLink && !isSchoolEligibleForCnhAutoBancas(school)) {
+      continue;
+    }
+    if (!existingLink && !school.examRotation) {
+      continue;
+    }
+
+    const entries: any[] = Array.isArray(main.rotationEntries) ? main.rotationEntries.map((e: any) => ({ ...e })) : [];
+    let matchedIdx = -1;
+
+    if (existingLink?.entryId) {
+      matchedIdx = entries.findIndex(e => e && e.id === existingLink.entryId);
+    }
+    if (matchedIdx === -1 && existingLink) {
+      const linkDate = dateOnly(existingLink.date);
+      const linkTime = normalizeScaleTime(existingLink.time);
+      matchedIdx = entries.findIndex(
+        e => e && dateOnly(e.date) === linkDate && normalizeScaleTime(e.time) === linkTime,
+      );
+      if (matchedIdx === -1) {
+        matchedIdx = entries.findIndex(
+          e => e && dateOnly(e.date) === prevDate && normalizeScaleTime(e.time) === prevTime,
+        );
+      }
+      if (matchedIdx === -1) {
+        matchedIdx = entries.findIndex(e => e && dateOnly(e.date) === prevDate);
+      }
+    }
+    if (matchedIdx === -1 && !existingLink) {
+      matchedIdx = entries.findIndex(
+        e => e && dateOnly(e.date) === prevDate && normalizeScaleTime(e.time) === prevTime,
+      );
+    }
+
+    if (matchedIdx === -1) {
+      if (existingLink && (dateOnly(existingLink.date) !== nextDate || normalizeScaleTime(existingLink.time) !== nextTime)) {
+        const nextLinks = rawLinks.map(l =>
+          l?.scheduleId === updatedBanca.id
+            ? { ...l, date: nextDate, time: nextTime }
+            : l,
+        );
+        const nextMain = { ...main, autoCnhBancaLinks: nextLinks };
+        schoolUpdates.push({
+          schoolId: school.id,
+          currentSchool: school,
+          updatedSchool: { ...school, mainSchedule: nextMain },
+          mainSchedule: nextMain,
+          entryId: existingLink.entryId ?? '',
+        });
+      }
+      continue;
+    }
+
+    const prevEntry = entries[matchedIdx];
+    const entryId = typeof prevEntry.id === 'string' && prevEntry.id.trim() ? prevEntry.id : createId();
+    const currentExaminer = String(prevEntry.examiner ?? '').trim();
+    const nextExaminer =
+      nextExaminerIds.length === 0
+        ? currentExaminer
+        : currentExaminer && nextExaminerIds.includes(currentExaminer)
+          ? currentExaminer
+          : nextExaminerIds[0];
+
+    const entryChanged =
+      dateOnly(prevEntry.date) !== nextDate ||
+      normalizeScaleTime(prevEntry.time) !== nextTime ||
+      currentExaminer !== nextExaminer ||
+      prevEntry.id !== entryId ||
+      prevEntry.manual !== true;
+
+    const linkChanged =
+      !existingLink ||
+      dateOnly(existingLink.date) !== nextDate ||
+      normalizeScaleTime(existingLink.time) !== nextTime ||
+      existingLink.entryId !== entryId;
+
+    if (!entryChanged && !linkChanged) continue;
+
+    const linkedEntryIds = new Set(rawLinks.filter(l => l?.scheduleId !== updatedBanca.id && l?.entryId).map(l => l.entryId));
+    entries[matchedIdx] = {
+      ...prevEntry,
+      id: entryId,
+      date: nextDate,
+      time: nextTime,
+      examiner: nextExaminer,
+      manual: true,
+    };
+
+    // Evita duplicidade exata de (data, horário) com outra entrada automática ainda sem banca vinculada
+    const cleanedEntries = entries
+      .filter((e, idx) => {
+        if (idx === matchedIdx) return true;
+        if (
+          e &&
+          !e.manual &&
+          !linkedEntryIds.has(e.id) &&
+          dateOnly(e.date) === nextDate &&
+          normalizeScaleTime(e.time) === nextTime
+        ) {
+          return false;
+        }
+        return true;
+      })
+      .sort(
+        (a, b) =>
+          dateOnly(a.date).localeCompare(dateOnly(b.date)) ||
+          normalizeScaleTime(a.time).localeCompare(normalizeScaleTime(b.time)),
+      );
+
+    const nextLink: AutoCnhBancaLink = {
+      scheduleId: updatedBanca.id,
+      date: nextDate,
+      time: nextTime,
+      entryId,
+    };
+    const nextLinks = existingLink
+      ? rawLinks.map(l => (l?.scheduleId === updatedBanca.id ? nextLink : l))
+      : [...rawLinks, nextLink];
+
+    const prevSuppressed: string[] = Array.isArray(main.suppressedRotationDates)
+      ? main.suppressedRotationDates
+      : [];
+    const nextSuppressed = prevSuppressed.filter(d => d !== nextDate);
+
+    const nextMain = {
+      ...main,
+      rotationEntries: cleanedEntries,
+      autoCnhBancaLinks: nextLinks,
+      ...(Array.isArray(main.suppressedRotationDates) ? { suppressedRotationDates: nextSuppressed } : {}),
+    };
+
+    schoolUpdates.push({
+      schoolId: school.id,
+      currentSchool: school,
+      updatedSchool: { ...school, mainSchedule: nextMain },
+      mainSchedule: nextMain,
+      entryId,
+    });
+  }
+
+  return { schoolUpdates };
+}
+
+export async function syncRotationOnCnhBancaUpdate(
+  db: any,
+  tables: SchoolSyncTables,
+  options: {
+    previousBanca?: any;
+    updatedBanca: any;
+    today?: string;
+    now?: Date;
+  },
+): Promise<{ updatedSchoolIds: string[] }> {
+  const allSchools = (await db.select().from(tables.drivingSchools)) as any[];
+  const { schoolUpdates } = planRotationSyncOnCnhBancaUpdate({
+    schools: allSchools,
+    previousBanca: options.previousBanca,
+    updatedBanca: options.updatedBanca,
+  });
+
+  if (schoolUpdates.length === 0) {
+    return { updatedSchoolIds: [] };
+  }
+
+  const updatedSchoolIds: string[] = [];
+  for (const upd of schoolUpdates) {
+    await db
+      .update(tables.drivingSchools)
+      .set({ mainSchedule: upd.mainSchedule })
+      .where(eq(tables.drivingSchools.id, upd.schoolId));
+
+    await syncDerivedSchedulesOnSchoolUpdate(db, tables, {
+      currentSchool: upd.currentSchool,
+      updatedSchool: upd.updatedSchool,
+      today: options.today,
+      now: options.now,
+    });
+
+    updatedSchoolIds.push(upd.schoolId);
+  }
+
+  return { updatedSchoolIds };
 }
 
 export async function cleanupDerivedSchedulesOnSchoolDelete(

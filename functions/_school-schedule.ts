@@ -112,6 +112,49 @@ export function usesProvisionalSpecificDates(provisional?: SchoolScheduleLike | 
   return hasSpecificDates || !hasLegacyDaysSlots;
 }
 
+export interface ProvisionalActivationLike extends SchoolScheduleLike {
+  activateFrom?: string;
+}
+
+/**
+ * Uma Escala Provisória vencida (todas as specificDates já passaram) não pode
+ * continuar ativável: com `activateFrom` no passado, cada carregamento da tela
+ * alterna provisória → principal, e a sincronização de escalas apaga as vagas
+ * futuras (fixas) da autoescola. Esta regra desativa a provisória vencida,
+ * devolve a Escala Principal e remove o `activateFrom` — de forma idempotente.
+ */
+export function normalizeExpiredProvisionalActivation<T extends ProvisionalActivationLike>(
+  school: { mainSchedule?: T | null; provisionalSchedule?: T | null },
+  today: string,
+): {
+  mainSchedule: T | null | undefined;
+  provisionalSchedule: T | null | undefined;
+  changed: boolean;
+  mainChanged: boolean;
+} {
+  const provisional = school.provisionalSchedule ?? null;
+  const main = school.mainSchedule ?? null;
+  if (!provisional) {
+    return { mainSchedule: main, provisionalSchedule: provisional, changed: false, mainChanged: false };
+  }
+  const dates = (Array.isArray(provisional.specificDates) ? provisional.specificDates : [])
+    .map(d => String(d?.date ?? ''))
+    .filter(isCalendarDate);
+  const expired = dates.length > 0 && dates.every(d => d < today);
+  if (!expired) {
+    return { mainSchedule: main, provisionalSchedule: provisional, changed: false, mainChanged: false };
+  }
+  const wasActive = provisional.active === true;
+  if (!wasActive && !provisional.activateFrom) {
+    return { mainSchedule: main, provisionalSchedule: provisional, changed: false, mainChanged: false };
+  }
+  const provisionalSchedule = { ...provisional, active: false } as T;
+  delete provisionalSchedule.activateFrom;
+  const mainChanged = wasActive && !!main && main.active !== true;
+  const mainSchedule = mainChanged ? ({ ...main!, active: true } as T) : main;
+  return { mainSchedule, provisionalSchedule, changed: true, mainChanged };
+}
+
 export function activeFixedSchedule<T extends SchoolScheduleLike>(school: {
   mainSchedule?: T | null;
   provisionalSchedule?: T | null;

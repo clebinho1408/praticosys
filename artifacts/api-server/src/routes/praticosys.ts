@@ -2,6 +2,8 @@ import { Router } from "express";
 import { UpdateExamRequestBody } from "@workspace/api-zod";
 // @ts-ignore Shared calendar policy, also bundled into Cloudflare and the frontend.
 import {
+  businessDate,
+  normalizeExpiredProvisionalActivation,
   normalizeScaleTime,
   resolveSchoolScaleForDate,
   scaleWeekday,
@@ -18,8 +20,10 @@ import { getExaminerMaxPerDayForDate, getExaminerRotationTimesForDate, isExamine
 // @ts-ignore Shared school update propagation to confirmed slots and CNH bancas.
 import {
   cleanupDerivedSchedulesOnSchoolDelete,
+  findLinkedBancaConflictOnSchoolUpdate,
   syncAllRotationSchedulesOnDb,
   syncDerivedSchedulesOnSchoolUpdate,
+  syncRotationOnCnhBancaUpdate,
 } from "../../../../functions/_school-sync-propagation.js";
 // @ts-ignore Shared instructor vehicle synchronization planner.
 import { planInstructorVehicleSync } from "../../../../functions/_instructor-vehicles.js";
@@ -61,7 +65,7 @@ import {
   validPassword,
   writeSecurityEvent,
 } from "../../../../functions/_auth-security.js";
-import { normalizeAndValidatePlate } from "../../../../functions/_input-validation.js";
+import { normalizeAndValidatePlate, validateUserRequiredFields } from "../../../../functions/_input-validation.js";
 import {
   buildClearSessionCookieHeader,
   buildSessionCookieHeader,
@@ -355,13 +359,15 @@ router.get("/backups", async (req, res) => {
   try {
     const { id } = req.query as any;
     if (id) {
-      const result = await db.execute(sql`SELECT id, dados AS payload, criado_em AS created_at FROM backups WHERE id = ${id} LIMIT 1`);
+      const result = await db.execute(sql`SELECT id, dados AS payload, to_char(criado_em, 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS created_at FROM backups WHERE id = ${id} LIMIT 1`);
       const rows = (result as any).rows ?? result;
       if (!rows || rows.length === 0) return res.status(404).json({ error: "Backup não encontrado" });
       return res.json(rows[0]);
     }
     const result = await db.execute(sql`
-      SELECT id, tipo_gatilho AS trigger_type, tamanho_bytes AS size_bytes, criado_em AS created_at FROM backups ORDER BY criado_em DESC
+      SELECT id, tipo_gatilho AS trigger_type, tamanho_bytes AS size_bytes,
+             to_char(criado_em, 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS created_at
+      FROM backups ORDER BY criado_em DESC
     `);
     return res.json((result as any).rows ?? result);
   } catch (err: any) { return res.status(500).json({ error: err.message }); }
@@ -399,6 +405,13 @@ router.post("/users", async (req, res) => {
   if ((req as any).sessionUser?.role !== "ADMIN") return res.status(403).json({ error: "Acesso negado — apenas administradores" });
   try {
     const body = req.body;
+    const locs = await db.select().from(examLocations);
+    const reqErr = validateUserRequiredFields({
+      mode: "create",
+      payload: body,
+      examLocationsCount: locs.length,
+    });
+    if (reqErr) return res.status(400).json({ error: reqErr });
     if (body.twoFactorEnabled && !body.email) return res.status(400).json({ error: "Verificação em 2 etapas requer e-mail cadastrado." });
     if (!validPassword(body.password)) return res.status(400).json({ error: "Informe uma senha temporária de 6 a 72 bytes." });
     const item = await db.insert(users).values({ ...body, id: crypto.randomUUID(), password: await hashPassword(body.password), forcePasswordChange: true }).returning();
@@ -435,10 +448,19 @@ router.put("/users", async (req, res) => {
   try {
     const { id, createdAt, confirmSessionRevocation, ...updates } = req.body;
     if (!id) return res.status(400).json({ error: "ID obrigatório" });
+    const [existingRow] = await db.select().from(users).where(eq(users.id, id));
+    if (!existingRow) return res.status(404).json({ error: "Usuário não encontrado." });
+    const locs = await db.select().from(examLocations);
+    const reqErr = validateUserRequiredFields({
+      mode: "update",
+      payload: updates,
+      existingUser: existingRow as any,
+      examLocationsCount: locs.length,
+    });
+    if (reqErr) return res.status(400).json({ error: reqErr });
     // 2FA exige e-mail
     if (updates.twoFactorEnabled && !updates.email) {
-      const existing = await db.select().from(users).where(eq(users.id, id));
-      if (!((existing[0] as any)?.email)) return res.status(400).json({ error: "Verificação em 2 etapas requer e-mail cadastrado." });
+      if (!((existingRow as any)?.email)) return res.status(400).json({ error: "Verificação em 2 etapas requer e-mail cadastrado." });
     }
     // Se a atualização inclui senha em texto puro, criptografar antes de salvar
     let rawPasswordForEmail: string | undefined;
@@ -599,15 +621,44 @@ router.put("/schools", async (req, res) => {
     if (updates.mainSchedule !== undefined) {
       updates.mainSchedule = mergePreservedAutoCnhBancaLinks(updates.mainSchedule, current.mainSchedule);
     }
+    // Escala Provisória vencida nunca pode ser reativada: com o `activateFrom` no
+    // passado, cada carregamento alternava provisória ↔ principal e a sincronização
+    // apagava as provas confirmadas futuras da autoescola.
+    const normalizedExpired = normalizeExpiredProvisionalActivation(
+      {
+        mainSchedule: updates.mainSchedule !== undefined ? updates.mainSchedule : current.mainSchedule,
+        provisionalSchedule: updates.provisionalSchedule !== undefined ? updates.provisionalSchedule : current.provisionalSchedule,
+      },
+      businessDate(),
+    );
+    if (normalizedExpired.changed) {
+      updates.provisionalSchedule = normalizedExpired.provisionalSchedule;
+      if (normalizedExpired.mainChanged && normalizedExpired.mainSchedule) {
+        updates.mainSchedule = normalizedExpired.mainSchedule;
+      }
+    }
     const conflict = cnhSchoolScaleConflict({ ...current, ...updates, id }, existing);
     if (conflict) return res.status(409).json({ error: conflict });
+    const [allBancas, allBlockedDates, allSettings] = await Promise.all([
+      db.select().from(examSchedules),
+      db.select().from(blockedDates),
+      db.select().from(systemSettings),
+    ]);
+    const linkedBancaConflict = findLinkedBancaConflictOnSchoolUpdate({
+      currentSchool: current,
+      updatedSchool: { ...current, ...updates, id },
+      schedules: allBancas,
+      blockedDates: allBlockedDates,
+      systemSettings: allSettings[0] ?? null,
+    });
+    if (linkedBancaConflict) return res.status(409).json({ error: linkedBancaConflict });
     const item = await db.update(drivingSchools).set(updates).where(eq(drivingSchools.id, id)).returning();
     const updatedSchool = item[0] ?? { ...current, ...updates, id };
     await syncDerivedSchedulesOnSchoolUpdate(
       db,
       {
         drivingSchools, examiners, examSchedules, cfcScheduleSlots,
-        cfcRequests, cnhbrasilRequests, blockedDates, systemSettings,
+        cfcRequests, cnhbrasilRequests, pcdRequests, blockedDates, systemSettings,
       },
       { currentSchool: current, updatedSchool },
     );
@@ -910,7 +961,7 @@ router.put("/schedules", async (req, res) => {
     const conflict = cnhBancaConflict({ ...current, ...normalized, id }, existing);
     if (conflict) return res.status(409).json({ error: conflict });
     const item = await db.update(examSchedules).set(normalized).where(eq(examSchedules.id, id)).returning();
-    const updatedRow = item[0];
+    const updatedRow = item[0] ?? { ...current, ...normalized, id };
     if (updatedRow) {
       const nextStatus = calcStatus(updatedRow.date, updatedRow.time, updatedRow.status);
       if (nextStatus !== updatedRow.status) {
@@ -921,10 +972,39 @@ router.put("/schedules", async (req, res) => {
         }
       }
     }
+    if (normalized.date || normalized.time) {
+      const dateTimeUpdate: Record<string, any> = {};
+      if (normalized.date) dateTimeUpdate.scheduledDate = normalized.date;
+      if (normalized.time) dateTimeUpdate.scheduledTime = normalized.time;
+      for (const t of [cnhbrasilRequests, cfcRequests, pcdRequests] as any[]) {
+        await db.update(t).set(dateTimeUpdate).where(eq(t.scheduleId, id));
+      }
+    }
+    await syncRotationOnCnhBancaUpdate(
+      db,
+      {
+        drivingSchools,
+        examiners,
+        examSchedules,
+        cfcScheduleSlots,
+        cfcRequests,
+        cnhbrasilRequests,
+        pcdRequests,
+        blockedDates,
+        systemSettings,
+      },
+      {
+        previousBanca: current,
+        updatedBanca: updatedRow,
+      },
+    );
     await syncCnhRotationBancasOnDb(db, {
       drivingSchools, examSchedules, examiners, cities, examLocations, blockedDates, systemSettings,
     });
     broadcast("schedules_updated", updatedRow ?? item[0]);
+    if (normalized.date || normalized.time) {
+      broadcast("requests_updated", updatedRow ?? item[0]);
+    }
     return res.json(updatedRow ?? item[0]);
   } catch (err: any) { return res.status(500).json({ error: err.message }); }
 });
@@ -1914,6 +1994,30 @@ router.delete("/exam-locations", async (req, res) => {
   } catch (err: any) { return res.status(500).json({ error: err.message }); }
 });
 
+// ─── LOGS DE ACESSO (sessões dos últimos 30 dias) ────────────────────────────
+router.get("/access-logs", async (req, res) => {
+  if ((req as any).sessionUser?.role !== "ADMIN") return res.status(403).json({ error: "Acesso negado — apenas administradores" });
+  res.setHeader("Cache-Control", "no-store");
+  try {
+    const rows = await db.execute(sql`
+      SELECT s.id AS session_id,
+             to_char(s.criado_em AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS login_at,
+             to_char(s.expira_em AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS expires_at,
+             u.id AS user_id,
+             u.nome AS user_name,
+             u.login AS user_login,
+             u.perfil AS user_role,
+             CASE WHEN s.expira_em > (NOW() AT TIME ZONE 'UTC') THEN 'Conectado' ELSE 'Desconectado' END AS status
+      FROM sessoes s
+      JOIN usuarios u ON u.id = s.usuario_id
+      WHERE s.criado_em >= NOW() - INTERVAL '30 days'
+      ORDER BY s.criado_em DESC
+      LIMIT 500
+    `);
+    return res.json((((rows as any).rows ?? rows) as any[]));
+  } catch (err: any) { return res.status(500).json({ error: err.message }); }
+});
+
 // ─── CNH BRASIL LOGS ──────────────────────────────────────────────────────────
 router.get("/cnh-logs", async (req, res) => {
   try {
@@ -1922,7 +2026,8 @@ router.get("/cnh-logs", async (req, res) => {
     const rows = await db.execute(sql`
       SELECT id, usuario_id AS user_id, nome_usuario AS user_name, perfil_usuario AS user_role,
              acao AS action, entidade AS entity, entidade_id AS entity_id,
-             detalhes AS details, criado_em AS created_at
+             detalhes AS details,
+             to_char(criado_em, 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS created_at
       FROM logs_auditoria
       WHERE entidade LIKE 'CNH_BRASIL%'
       ORDER BY criado_em DESC

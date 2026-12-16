@@ -5,6 +5,7 @@ import { sql } from 'drizzle-orm';
 import * as schema from '../../db/schema.js';
 import { isD1 } from '../_d1.js';
 import { readD1Backup } from '../_d1-backup.js';
+import { toIsoUtc } from '../_request-timestamps.js';
 
 const RESTORE_SCHEMA_TABLES = {
   autoescolas: schema.drivingSchools,
@@ -47,13 +48,14 @@ export const onRequest: PagesFunction<{ DATABASE_URL: string }> = async (context
         const res = await db.execute(sql`SELECT id, dados AS payload, criado_em AS created_at FROM backups WHERE id = ${query.id} LIMIT 1`);
         const rows = (res as any).rows ?? res;
         if (!rows || rows.length === 0) return error('Backup não encontrado', 404);
-        return json(rows[0]);
+        return json({ ...rows[0], created_at: toIsoUtc(rows[0].created_at) });
       }
       // Lista (sem payload)
       const res = await db.execute(sql`
         SELECT id, tipo_gatilho AS trigger_type, tamanho_bytes AS size_bytes, criado_em AS created_at FROM backups ORDER BY criado_em DESC
       `);
-      return json((res as any).rows ?? res);
+      const listRows = ((res as any).rows ?? res) as any[];
+      return json(listRows.map((r) => ({ ...r, created_at: toIsoUtc(r.created_at) })));
     }
 
     if (method === 'POST') {

@@ -3,6 +3,7 @@
 import { getDb, json, error, getQuery } from '../_db.js';
 import { sql } from 'drizzle-orm';
 import { maskAuditDetails } from '../../db/pii-crypto.js';
+import { toIsoUtc } from '../_request-timestamps.js';
 
 export const onRequest: PagesFunction<{ DATABASE_URL: string }> = async ({ request, env }) => {
   if (request.method !== 'GET') return error('Method Not Allowed', 405);
@@ -43,7 +44,7 @@ export const onRequest: PagesFunction<{ DATABASE_URL: string }> = async ({ reque
       if (typeof details === 'string') {
         try { details = JSON.parse(details); } catch {}
       }
-      return { ...r, details: maskAuditDetails(details) };
+      return { ...r, created_at: toIsoUtc(r.created_at), details: maskAuditDetails(details) };
     }));
   } catch (e: any) {
     return error(e.message ?? 'Erro interno', 500);

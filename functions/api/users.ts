@@ -1,11 +1,12 @@
 // functions/api/users.ts  →  GET|POST|PUT|DELETE /api/users
 import { getDb, json, error, parseBody, getQuery } from '../_db.js';
-import { users } from '../../db/schema.js';
+import { examLocations, users } from '../../db/schema.js';
 import { eq, sql } from 'drizzle-orm';
 import { hashPassword } from '../_password.js';
 import { validPassword } from '../_auth-security.js';
 import { credentialChange } from '../_security-transactions.js';
 import { sendTemporaryPasswordEmail } from '../_resend.js';
+import { validateUserRequiredFields } from '../_input-validation.js';
 
 const ADMIN_ONLY_FIELDS = ['password', 'twoFactorEnabled', 'two_factor_enabled', 'role'];
 
@@ -48,6 +49,13 @@ export const onRequest: PagesFunction<{ DATABASE_URL: string }> = async (context
     if (method === 'POST') {
       await ensureSchema(db);
       const body = await parseBody<any>(request);
+      const locs = await db.select().from(examLocations);
+      const reqErr = validateUserRequiredFields({
+        mode: 'create',
+        payload: body,
+        examLocationsCount: locs.length,
+      });
+      if (reqErr) return error(reqErr, 400);
       // 2FA exige e-mail cadastrado
       if (body.twoFactorEnabled && !body.email) {
         return error('Verificação em 2 etapas requer e-mail cadastrado.', 400);
@@ -63,11 +71,21 @@ export const onRequest: PagesFunction<{ DATABASE_URL: string }> = async (context
       const { id, createdAt, updatedAt, confirmSessionRevocation, ...updates } = body;
       if (!id) return error('ID obrigatório', 400);
 
+      const [existingRow] = await db.select().from(users).where(eq(users.id, id));
+      if (!existingRow) return error('Usuário não encontrado', 404);
+      const locs = await db.select().from(examLocations);
+      const reqErr = validateUserRequiredFields({
+        mode: 'update',
+        payload: updates,
+        existingUser: existingRow as any,
+        examLocationsCount: locs.length,
+      });
+      if (reqErr) return error(reqErr, 400);
+
       // 2FA exige e-mail cadastrado
       if (updates.twoFactorEnabled && !updates.email) {
         // Verificar e-mail atual do usuário no banco
-        const existing = await db.select().from(users).where(eq(users.id, id));
-        const existingEmail = (existing[0] as any)?.email;
+        const existingEmail = (existingRow as any)?.email;
         if (!existingEmail && !updates.email) {
           return error('Verificação em 2 etapas requer e-mail cadastrado.', 400);
         }

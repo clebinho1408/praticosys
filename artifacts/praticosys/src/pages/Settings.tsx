@@ -16,6 +16,29 @@ const formatBytes = (bytes: number): string => {
   return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
 };
 
+const ROLE_LABELS: Record<string, string> = {
+  ADMIN: 'Administrador',
+  SUPERVISOR: 'Supervisor',
+  OPERATOR: 'Operador',
+  CONSULTANT: 'Consultor',
+  SCHOOL: 'Autoescola',
+  EXAMINER: 'Examinador',
+  INSTRUCTOR: 'Instrutor',
+};
+
+const roleLabel = (role?: string | null): string => (role ? ROLE_LABELS[role] ?? role : '—');
+
+const formatDateTimePtBr = (value?: string | null): string => {
+  if (!value) return '-';
+  const iso = /^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2}/.test(value) && !/[zZ]|[+-]\d{2}:?\d{2}$/.test(value)
+    ? `${value.replace(' ', 'T')}Z`
+    : value;
+  const date = new Date(iso);
+  return Number.isNaN(date.getTime())
+    ? '-'
+    : date.toLocaleString('pt-BR', { timeZone: 'America/Sao_Paulo' });
+};
+
 const Settings: React.FC<{ user: User }> = ({ user }) => {
   const isConsultant = user?.role === UserRole.CONSULTANT;
   const [resetConfirmStep1, setResetConfirmStep1] = useState(false);
@@ -30,14 +53,18 @@ const Settings: React.FC<{ user: User }> = ({ user }) => {
   const [activeSubTabGeneral, setActiveSubTabGeneral] = useState<'AGENCY_DATA' | 'CITIES' | 'RESTRICTIONS' | 'BLOCKED_DATES' | 'ACCESS_LOGS'>('AGENCY_DATA');
   const [accessLogs, setAccessLogs] = useState<any[]>([]);
   const [accessLogsLoading, setAccessLogsLoading] = useState(false);
+  const [accessLogsError, setAccessLogsError] = useState('');
 
   const loadAccessLogs = async () => {
     setAccessLogsLoading(true);
+    setAccessLogsError('');
     try {
       const data = await api.getAccessLogs();
       setAccessLogs(Array.isArray(data) ? data : []);
-    } catch (err) {
+    } catch (err: any) {
       console.error('Error loading access logs:', err);
+      setAccessLogsError(err?.message || 'Não foi possível carregar os logs de acesso.');
+      setAccessLogs([]);
     } finally {
       setAccessLogsLoading(false);
     }
@@ -944,6 +971,10 @@ const Settings: React.FC<{ user: User }> = ({ user }) => {
                                 </button>
                             </div>
 
+                            {accessLogsError && (
+                                <div className="bg-red-50 border-l-4 border-red-500 text-red-700 p-3 rounded text-sm">{accessLogsError}</div>
+                            )}
+
                             <div className="border rounded-lg overflow-hidden bg-white shadow-sm">
                                 <table className="w-full text-sm">
                                     <thead className="bg-gray-50 border-b">
@@ -960,10 +991,10 @@ const Settings: React.FC<{ user: User }> = ({ user }) => {
                                                 <td className="px-4 py-3 font-bold text-gray-900">{log.user_name || '-'}</td>
                                                 <td className="px-4 py-3 text-gray-600">
                                                     <div>{log.user_login}</div>
-                                                    <span className="text-[10px] font-bold text-blue-600 bg-blue-50 px-1.5 py-0.5 rounded">{log.user_role}</span>
+                                                    <span className="text-[10px] font-bold text-blue-600 bg-blue-50 px-1.5 py-0.5 rounded">{roleLabel(log.user_role)}</span>
                                                 </td>
                                                 <td className="px-4 py-3 text-gray-600">
-                                                    {log.login_at ? new Date(log.login_at).toLocaleString('pt-BR') : '-'}
+                                                    {formatDateTimePtBr(log.login_at)}
                                                 </td>
                                                 <td className="px-4 py-3 text-center">
                                                     {log.status === 'Conectado' ? (
@@ -1181,8 +1212,15 @@ const Settings: React.FC<{ user: User }> = ({ user }) => {
                                                 }
                                                 details = details ?? {};
                                                 const dt = log.created_at || log.createdAt;
-                                                const parsed = dt ? new Date(dt) : null;
-                                                const valid = parsed && !Number.isNaN(parsed.getTime());
+                                                // O banco grava timestamp sem fuso em UTC. Sem o "Z", o navegador
+                                                // interpretaria como hora local e adiantaria 3h (Brasília).
+                                                const dtIso = typeof dt === 'string'
+                                                    && /^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2}/.test(dt)
+                                                    && !/[zZ]|[+-]\d{2}:?\d{2}$/.test(dt)
+                                                    ? `${dt.replace(' ', 'T')}Z`
+                                                    : dt;
+                                                const parsed = dtIso ? new Date(dtIso) : null;
+                                                const valid = !!parsed && !Number.isNaN(parsed.getTime());
                                                 // Horário oficial de Brasília — independe do fuso do navegador.
                                                 const datePart = valid
                                                     ? parsed!.toLocaleDateString('pt-BR', { timeZone: 'America/Sao_Paulo' })
@@ -1198,12 +1236,6 @@ const Settings: React.FC<{ user: User }> = ({ user }) => {
                                                     'Foi modificado': 'bg-slate-100 text-slate-700 border-slate-200',
                                                 };
                                                 const color = actionColors[log.action] ?? 'bg-gray-100 text-gray-600 border-gray-200';
-                                                const roleLabels: Record<string, string> = {
-                                                    ADMIN: 'Administrador',
-                                                    SUPERVISOR: 'Supervisor',
-                                                    OPERATOR: 'Operador',
-                                                    CONSULTANT: 'Consultor',
-                                                };
                                                 const role = log.user_role || log.userRole || '';
                                                 const rawCpf = details.cpf ? String(details.cpf) : '';
                                                 const cpf = rawCpf && !rawCpf.includes('*')
@@ -1228,7 +1260,7 @@ const Settings: React.FC<{ user: User }> = ({ user }) => {
                                                         </td>
                                                         <td className="px-3 py-3">
                                                             <div className="text-gray-800 font-medium break-words leading-snug">{log.user_name || log.userName || '—'}</div>
-                                                            {role && <div className="text-[11px] text-gray-400">{roleLabels[role] ?? role}</div>}
+                                                            {role && <div className="text-[11px] text-gray-400">{roleLabel(role)}</div>}
                                                         </td>
                                                         <td className="px-3 py-3">
                                                             <div className="text-gray-800 font-medium break-words leading-snug">{details.name || '—'}</div>
@@ -1861,7 +1893,7 @@ const Settings: React.FC<{ user: User }> = ({ user }) => {
                                         {backups.map((b) => (
                                             <tr key={b.id} className="border-b last:border-b-0 hover:bg-gray-50">
                                                 <td className="py-2 pr-4 text-gray-800">
-                                                    {new Date(b.created_at || b.createdAt).toLocaleString('pt-BR')}
+                                                    {formatDateTimePtBr(b.created_at || b.createdAt)}
                                                 </td>
                                                 <td className="py-2 pr-4">
                                                     <span className={`px-2 py-0.5 rounded-full text-xs font-bold ${(b.trigger_type || b.triggerType) === 'auto' ? 'bg-green-100 text-green-700' : 'bg-blue-100 text-blue-700'}`}>

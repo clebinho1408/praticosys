@@ -2,21 +2,17 @@ import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   ArrowLeft,
-  Ban,
   Bike,
   Car,
   CheckCircle,
   ChevronRight,
   ClipboardList,
   Clock,
-  Gavel,
   RefreshCw,
   X,
-  XCircle,
 } from 'lucide-react';
 import type { ExamRequest } from '../../types';
 import {
-  EXAMINER_LAUNCHABLE_RESULTS,
   type ExaminerCategoryKey,
   type ExaminerLaunchableResult,
   extractExaminerVehiclePlate,
@@ -46,36 +42,6 @@ interface ExaminerCnhStudentsModalProps {
 
 type ModalStep = 'CATEGORY' | 'INSTRUCTOR' | 'CANDIDATES';
 
-const RESULT_OPTION_STYLES: Record<
-  ExaminerLaunchableResult,
-  { idle: string; selected: string; badge: string; icon: React.ReactNode }
-> = {
-  APTO: {
-    idle: 'border-slate-200 bg-white text-slate-700 hover:border-emerald-300 hover:bg-emerald-50/40',
-    selected: 'border-emerald-600 bg-emerald-50 text-emerald-800 ring-2 ring-emerald-500/20',
-    badge: 'bg-emerald-100 text-emerald-800',
-    icon: <CheckCircle className="h-4 w-4 shrink-0" />,
-  },
-  INAPTO: {
-    idle: 'border-slate-200 bg-white text-slate-700 hover:border-red-300 hover:bg-red-50/40',
-    selected: 'border-red-600 bg-red-50 text-red-800 ring-2 ring-red-500/20',
-    badge: 'bg-red-100 text-red-800',
-    icon: <XCircle className="h-4 w-4 shrink-0" />,
-  },
-  FALTOU: {
-    idle: 'border-slate-200 bg-white text-slate-700 hover:border-orange-300 hover:bg-orange-50/40',
-    selected: 'border-orange-500 bg-orange-50 text-orange-800 ring-2 ring-orange-500/20',
-    badge: 'bg-orange-100 text-orange-800',
-    icon: <AlertTriangle className="h-4 w-4 shrink-0" />,
-  },
-  CANCELADO: {
-    idle: 'border-slate-200 bg-white text-slate-700 hover:border-slate-400 hover:bg-slate-50',
-    selected: 'border-slate-700 bg-slate-100 text-slate-900 ring-2 ring-slate-500/20',
-    badge: 'bg-slate-200 text-slate-800',
-    icon: <Ban className="h-4 w-4 shrink-0" />,
-  },
-};
-
 export const ExaminerCnhStudentsModal: React.FC<ExaminerCnhStudentsModalProps> = ({
   open,
   schoolName,
@@ -90,22 +56,18 @@ export const ExaminerCnhStudentsModal: React.FC<ExaminerCnhStudentsModalProps> =
   const [step, setStep] = useState<ModalStep>('CATEGORY');
   const [selectedCategory, setSelectedCategory] = useState<ExaminerCategoryKey | null>(null);
   const [selectedInstructorKey, setSelectedInstructorKey] = useState<string | null>(null);
-  const [launchTarget, setLaunchTarget] = useState<ExamRequest | null>(null);
-  const [selectedResult, setSelectedResult] = useState<ExaminerLaunchableResult | null>(null);
-  const [cancelReason, setCancelReason] = useState('');
-  const [saving, setSaving] = useState(false);
-  const [errorMsg, setErrorMsg] = useState('');
+  const [confirmFaltouId, setConfirmFaltouId] = useState<string | null>(null);
+  const [actionBusyId, setActionBusyId] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<{ id: string; message: string } | null>(null);
 
   useEffect(() => {
     if (open) {
       setStep('CATEGORY');
       setSelectedCategory(null);
       setSelectedInstructorKey(null);
-      setLaunchTarget(null);
-      setSelectedResult(null);
-      setCancelReason('');
-      setSaving(false);
-      setErrorMsg('');
+      setConfirmFaltouId(null);
+      setActionBusyId(null);
+      setActionError(null);
     }
   }, [open, scheduleId]);
 
@@ -143,43 +105,20 @@ export const ExaminerCnhStudentsModal: React.FC<ExaminerCnhStudentsModalProps> =
     }
   };
 
-  const openLaunchModal = (candidate: ExamRequest) => {
-    setLaunchTarget(candidate);
-    setSelectedResult(null);
-    setCancelReason('');
-    setErrorMsg('');
-  };
-
-  const closeLaunchModal = () => {
-    if (saving) return;
-    setLaunchTarget(null);
-    setSelectedResult(null);
-    setCancelReason('');
-    setErrorMsg('');
-  };
-
-  const handleConfirmResult = async () => {
-    if (!launchTarget || !selectedResult || saving) return;
-    const trimmedReason = cancelReason.trim();
-    if (selectedResult === 'CANCELADO' && !trimmedReason) {
-      setErrorMsg('Informe o motivo do cancelamento.');
-      return;
-    }
-    setSaving(true);
-    setErrorMsg('');
+  const handleQuickResult = async (candidate: ExamRequest, result: ExaminerLaunchableResult) => {
+    if (actionBusyId) return;
+    setActionBusyId(candidate.id);
+    setActionError(null);
     try {
-      await onLaunchResult(
-        launchTarget,
-        selectedResult,
-        selectedResult === 'CANCELADO' ? trimmedReason : undefined,
-      );
-      setLaunchTarget(null);
-      setSelectedResult(null);
-      setCancelReason('');
+      await onLaunchResult(candidate, result);
+      setConfirmFaltouId(null);
     } catch (err: any) {
-      setErrorMsg(err?.message || 'Não foi possível registrar o resultado do candidato.');
+      setActionError({
+        id: candidate.id,
+        message: err?.message || 'Não foi possível registrar o resultado do candidato.',
+      });
     } finally {
-      setSaving(false);
+      setActionBusyId(null);
     }
   };
 
@@ -189,10 +128,6 @@ export const ExaminerCnhStudentsModal: React.FC<ExaminerCnhStudentsModalProps> =
       : step === 'INSTRUCTOR'
         ? `${selectedCategory === 'A' ? 'Moto' : 'Carro'} — Instrutores`
         : activeInstructorGroup?.instructorLabel || 'Candidatos';
-
-  const canConfirmLaunch =
-    Boolean(selectedResult) &&
-    (selectedResult !== 'CANCELADO' || cancelReason.trim().length > 0);
 
   return (
     <>
@@ -404,7 +339,6 @@ export const ExaminerCnhStudentsModal: React.FC<ExaminerCnhStudentsModalProps> =
                     const plate = selectedCategory
                       ? extractExaminerVehiclePlate(candidate.vehiclePlate, selectedCategory)
                       : '';
-                    const resultStyle = resolved.result ? RESULT_OPTION_STYLES[resolved.result] : null;
                     const cardTone = resolved.launched
                       ? resolved.result === 'INAPTO'
                         ? 'bg-red-50/60 border-red-200'
@@ -423,19 +357,21 @@ export const ExaminerCnhStudentsModal: React.FC<ExaminerCnhStudentsModalProps> =
                       >
                         <div className="space-y-1.5 text-sm">
                           <div className="flex items-center gap-2 flex-wrap">
-                            <span className="font-bold text-slate-700">Resultado:</span>
+                            <span className="font-bold text-slate-700">Status:</span>
                             {resolved.launched ? (
-                              resolved.result && resultStyle ? (
-                                <span
-                                  className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-xs font-extrabold uppercase ${resultStyle.badge}`}
-                                >
-                                  {resultStyle.icon}
-                                  {formatExaminerResultLabel(resolved.result)}
+                              resolved.result === 'FALTOU' ? (
+                                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-orange-100 text-orange-800 text-xs font-extrabold uppercase">
+                                  <AlertTriangle className="h-3.5 w-3.5" />
+                                  Faltou
                                 </span>
-                              ) : (
+                              ) : resolved.result === 'APTO' || !resolved.result ? (
                                 <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-emerald-100 text-emerald-800 text-xs font-extrabold uppercase">
                                   <CheckCircle className="h-3.5 w-3.5" />
                                   Realizado
+                                </span>
+                              ) : (
+                                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-slate-100 text-slate-700 text-xs font-extrabold uppercase">
+                                  {formatExaminerResultLabel(resolved.result)}
                                 </span>
                               )
                             ) : (
@@ -469,16 +405,66 @@ export const ExaminerCnhStudentsModal: React.FC<ExaminerCnhStudentsModalProps> =
                         </div>
 
                         {!resolved.launched && (
-                          <div className="pt-1">
-                            <button
-                              type="button"
-                              data-testid={`launch-result-btn-${candidate.id}`}
-                              onClick={() => openLaunchModal(candidate)}
-                              className="w-full py-2.5 px-4 rounded-lg bg-emerald-600 hover:bg-emerald-700 active:bg-emerald-800 text-white font-bold text-sm shadow-sm transition-colors flex items-center justify-center gap-2"
-                            >
-                              <Gavel className="h-4 w-4" />
-                              Lançar Resultado
-                            </button>
+                          <div className="pt-1 space-y-2">
+                            {confirmFaltouId === candidate.id ? (
+                              <div className="bg-orange-50 border border-orange-200 rounded-xl p-3 space-y-2">
+                                <p className="text-xs font-bold text-orange-800 uppercase tracking-wide text-center">
+                                  Confirmar falta?
+                                </p>
+                                <div className="grid grid-cols-2 gap-2">
+                                  <button
+                                    type="button"
+                                    data-testid={`confirm-faltou-btn-${candidate.id}`}
+                                    disabled={actionBusyId === candidate.id}
+                                    onClick={() => handleQuickResult(candidate, 'FALTOU')}
+                                    className="px-3 py-2 rounded-lg bg-orange-600 hover:bg-orange-700 active:bg-orange-800 text-white font-bold text-xs shadow-sm transition-colors flex items-center justify-center gap-1.5 disabled:opacity-50"
+                                  >
+                                    {actionBusyId === candidate.id ? (
+                                      <RefreshCw className="h-3.5 w-3.5 animate-spin" />
+                                    ) : (
+                                      <CheckCircle className="h-3.5 w-3.5" />
+                                    )}
+                                    Confirmar
+                                  </button>
+                                  <button
+                                    type="button"
+                                    disabled={actionBusyId === candidate.id}
+                                    onClick={() => setConfirmFaltouId(null)}
+                                    className="px-3 py-2 rounded-lg bg-white border border-slate-300 hover:bg-slate-100 text-slate-700 font-bold text-xs shadow-sm transition-colors disabled:opacity-50"
+                                  >
+                                    Cancelar
+                                  </button>
+                                </div>
+                              </div>
+                            ) : (
+                              <div className="grid grid-cols-2 gap-2">
+                                <button
+                                  type="button"
+                                  data-testid={`mark-realizado-btn-${candidate.id}`}
+                                  disabled={actionBusyId === candidate.id}
+                                  onClick={() => handleQuickResult(candidate, 'APTO')}
+                                  className="py-2.5 px-4 rounded-lg bg-emerald-600 hover:bg-emerald-700 active:bg-emerald-800 text-white font-bold text-sm shadow-sm transition-colors flex items-center justify-center gap-2 disabled:opacity-50"
+                                >
+                                  <CheckCircle className="h-4 w-4" />
+                                  Realizado
+                                </button>
+                                <button
+                                  type="button"
+                                  data-testid={`mark-faltou-btn-${candidate.id}`}
+                                  disabled={actionBusyId === candidate.id}
+                                  onClick={() => setConfirmFaltouId(candidate.id)}
+                                  className="py-2.5 px-4 rounded-lg bg-orange-500 hover:bg-orange-600 active:bg-orange-700 text-white font-bold text-sm shadow-sm transition-colors flex items-center justify-center gap-2 disabled:opacity-50"
+                                >
+                                  <AlertTriangle className="h-4 w-4" />
+                                  FALTOU
+                                </button>
+                              </div>
+                            )}
+                            {actionError?.id === candidate.id && (
+                              <p className="text-xs font-semibold text-red-600 bg-red-50 border border-red-200 rounded-lg p-2.5">
+                                {actionError.message}
+                              </p>
+                            )}
                           </div>
                         )}
                       </div>
@@ -514,139 +500,6 @@ export const ExaminerCnhStudentsModal: React.FC<ExaminerCnhStudentsModalProps> =
         </div>
       </div>
 
-      {/* Modal: Lançar Resultado */}
-      {launchTarget && (
-        <div
-          className="fixed inset-0 bg-black/65 backdrop-blur-sm z-[70] flex items-center justify-center p-4"
-          role="dialog"
-          aria-modal="true"
-          aria-label="Lançar Resultado"
-        >
-          <div className="bg-white rounded-2xl shadow-2xl w-full max-w-sm overflow-hidden animate-in fade-in zoom-in duration-150">
-            <div className="p-4 bg-emerald-700 text-white flex items-center justify-between gap-2">
-              <div className="flex items-center gap-2 min-w-0">
-                <Gavel className="h-5 w-5 shrink-0 text-emerald-100" />
-                <h3 className="text-base font-bold uppercase tracking-tight truncate">
-                  Lançar Resultado
-                </h3>
-              </div>
-              <button
-                type="button"
-                disabled={saving}
-                onClick={closeLaunchModal}
-                className="p-1 hover:bg-white/20 rounded-full transition-colors disabled:opacity-50"
-                aria-label="Fechar lançamento de resultado"
-              >
-                <X className="h-4 w-4" />
-              </button>
-            </div>
-
-            <div className="p-4 space-y-4 max-h-[75vh] overflow-y-auto">
-              <div className="bg-slate-50 border border-slate-200 rounded-xl p-3 text-xs space-y-1 text-slate-700">
-                <div className="break-words">
-                  <span className="font-bold">NOME:</span>{' '}
-                  <span className="font-black uppercase text-slate-900">
-                    {(launchTarget.socialName || launchTarget.studentName || '-').toUpperCase()}
-                  </span>
-                </div>
-                <div>
-                  <span className="font-bold">CPF:</span>{' '}
-                  <span className="font-mono font-semibold">{maskCpfDisplay(launchTarget.cpf)}</span>
-                </div>
-                <div>
-                  <span className="font-bold">Placa:</span>{' '}
-                  <span className="font-mono font-semibold uppercase">
-                    {(selectedCategory
-                      ? extractExaminerVehiclePlate(launchTarget.vehiclePlate, selectedCategory)
-                      : '') || 'Não informada'}
-                  </span>
-                </div>
-              </div>
-
-              <div className="space-y-2">
-                <p className="text-xs font-bold text-slate-500 uppercase tracking-wider">
-                  Selecione o resultado ({selectedCategory === 'A' ? 'Moto' : 'Carro'})
-                </p>
-                <div className="grid grid-cols-2 gap-2.5">
-                  {EXAMINER_LAUNCHABLE_RESULTS.map((resOption) => {
-                    const isSelected = selectedResult === resOption;
-                    const optStyle = RESULT_OPTION_STYLES[resOption];
-                    return (
-                      <button
-                        key={resOption}
-                        type="button"
-                        data-testid={`result-option-${resOption}`}
-                        disabled={saving}
-                        onClick={() => {
-                          setSelectedResult(resOption);
-                          setErrorMsg('');
-                        }}
-                        className={`py-3 px-3 rounded-xl border-2 font-bold text-sm transition-all flex items-center justify-center gap-2 ${
-                          isSelected ? optStyle.selected : optStyle.idle
-                        } disabled:opacity-50`}
-                      >
-                        {optStyle.icon}
-                        {formatExaminerResultLabel(resOption)}
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-
-              {selectedResult === 'CANCELADO' && (
-                <div className="space-y-1.5">
-                  <label
-                    htmlFor="examiner-cancel-reason"
-                    className="block text-xs font-bold text-slate-700 uppercase tracking-wider"
-                  >
-                    Motivo do Cancelamento <span className="text-red-600">*</span>
-                  </label>
-                  <textarea
-                    id="examiner-cancel-reason"
-                    data-testid="examiner-cancel-reason-input"
-                    rows={3}
-                    value={cancelReason}
-                    disabled={saving}
-                    onChange={(e) => {
-                      setCancelReason(e.target.value);
-                      if (errorMsg) setErrorMsg('');
-                    }}
-                    placeholder="Descreva o motivo do cancelamento..."
-                    className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:border-emerald-600 focus:outline-none focus:ring-2 focus:ring-emerald-500/20 disabled:opacity-60"
-                  />
-                </div>
-              )}
-
-              {errorMsg && (
-                <p className="text-xs font-semibold text-red-600 bg-red-50 border border-red-200 rounded-lg p-2.5">
-                  {errorMsg}
-                </p>
-              )}
-            </div>
-
-            <div className="p-4 bg-slate-50 border-t border-slate-100 flex justify-end gap-2.5">
-              <button
-                type="button"
-                disabled={saving}
-                onClick={closeLaunchModal}
-                className="px-4 py-2 rounded-lg border border-slate-200 bg-white hover:bg-slate-100 text-slate-700 font-bold text-sm disabled:opacity-50"
-              >
-                Cancelar
-              </button>
-              <button
-                type="button"
-                disabled={saving || !canConfirmLaunch}
-                data-testid="confirm-launch-result-btn"
-                onClick={handleConfirmResult}
-                className="px-5 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-sm shadow-sm flex items-center gap-1.5 disabled:opacity-50 disabled:cursor-not-allowed"
-              >
-                {saving ? <RefreshCw className="h-4 w-4 animate-spin" /> : <CheckCircle className="h-4 w-4" />}
-                {saving ? 'Salvando...' : 'Confirmar'}
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-    </>
+      </>
   );
 };

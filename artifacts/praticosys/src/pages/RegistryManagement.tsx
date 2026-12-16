@@ -4,7 +4,7 @@ import { api, PRATICOSYS_SCHEDULES_CHANGED_EVENT, PRATICOSYS_SYNC_CHANNEL } from
 import { User, UserRole, OperatorModule, DrivingSchool, SchoolYard, SchoolYardType, Examiner, ExaminerBlockedPeriod, ExaminerRotationAvailability, ExaminerRotationDateSlot, Instructor, Vehicle, SchoolSchedule, ScheduleSpecificDate, RotationConfig, RotationScheduleEntry, City, ExamLocation, BlockedDate, SystemSettings } from '../types';
 import { isDateBlocked, canPauseScheduleOn } from '../lib/dateBlocking';
 import DatePicker from '../components/DatePicker';
-import { businessDate, visibleProvisionalDates, matchesSchoolScale, SchoolScaleFilter, isCalendarDate, scaleWeekday, normalizeScaleTime, isValidScaleTime } from '../../../../functions/_school-schedule';
+import { businessDate, visibleProvisionalDates, matchesSchoolScale, SchoolScaleFilter, isCalendarDate, normalizeExpiredProvisionalActivation, scaleWeekday, normalizeScaleTime, isValidScaleTime } from '../../../../functions/_school-schedule';
 import { syncRollingRotationSchedule, syncAllSchoolsRotationSchedules, findCrossSchoolWeeklyRepeats, addCalendarDays, resolveRotationHorizonDays, filterUpcomingRotationNext7Days, findEligibleExaminersForSchool, isExaminerEligibleForSchool, isExaminerBlockedOnDateTime, isSystemDateBlockedForRotation, isTimeWithinWindow, formatRotationDateBR, resolveExaminerAvailableTimeForSelectedDate, resolveCityIdByName, buildExaminerUpcomingSchedules, formatExaminerUpcomingSchedulesWhatsApp, filterUpcomingExaminerRotationDates, updateExaminerAvailableDateSlot, removeExaminerAvailableDateSlot, findSchoolsSchedulingExaminerRotationSlot, getExaminerAvailableSlotStatus, ExaminerScheduleSlotLike, ExaminerExamRequestLike, ExaminerCnhScheduleLike } from '../../../../functions/_school-rotation';
 import { YARD_TYPES, YARD_TYPE_LABEL, effectiveYards } from '../../../../functions/_school-yards';
 import { Plus, Edit2, Trash2, Search, Building2, Users, GraduationCap, Save, Lock, Car, User as UserIcon, Bike, CheckCircle2, XCircle, MapPin, X, Pencil, Copy, Check, RefreshCw, AlertTriangle, Calendar } from 'lucide-react';
@@ -127,6 +127,7 @@ const UsersManager: React.FC<{ user: User }> = ({ user }) => {
 
   // User modal tab state
   const [userModalTab, setUserModalTab] = useState<'dados' | 'permissoes' | 'contato'>('dados');
+  const [userFormError, setUserFormError] = useState('');
 
   // Confirmation Modal State
   const [confirmState, setConfirmState] = useState<{
@@ -159,6 +160,7 @@ const UsersManager: React.FC<{ user: User }> = ({ user }) => {
   useEffect(() => { fetchData(); }, []);
 
   const openModal = (user?: User) => {
+    setUserFormError('');
     if (user) {
       setEditingUser(user);
       setFormData({ name: user.name, login: user.login, role: user.role, schoolId: user.schoolId || '', allowedModules: (user.allowedModules && user.allowedModules.length > 0) ? user.allowedModules : ['cnh', 'cfc', 'pcd'], allowedLocationIds: user.allowedLocationIds || [], allowedCadastroTabs: user.allowedCadastroTabs ?? ['autoescolas', 'examinadores', 'instrutores'], email: (user as any).email || '', phone: (user as any).phone || '', twoFactorEnabled: (user as any).twoFactorEnabled || false });
@@ -172,14 +174,69 @@ const UsersManager: React.FC<{ user: User }> = ({ user }) => {
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
-    if ((formData.role === UserRole.OPERATOR || formData.role === UserRole.SUPERVISOR) && formData.allowedModules.length === 0) {
-      alert('Selecione ao menos um módulo para o Operador/Supervisor.');
+    setUserFormError('');
+
+    const cleanName = formData.name.trim();
+    const cleanLogin = formData.login.trim();
+    const cleanEmail = formData.email.trim();
+    const restrictedRole = formData.role === UserRole.OPERATOR || formData.role === UserRole.SUPERVISOR;
+    const needsLocationSelection = restrictedRole && formData.allowedModules.includes('cnh') && examLocations.length > 0;
+
+    if (!cleanName) {
+      setUserModalTab('dados');
+      setUserFormError('Informe o Nome Completo.');
       return;
     }
+    if (!cleanLogin) {
+      setUserModalTab('dados');
+      setUserFormError('Informe o Login (Usuário).');
+      return;
+    }
+    if (!editingUser && users.some(u => u.login === cleanLogin)) {
+      setUserModalTab('dados');
+      setUserFormError('Este login já está em uso.');
+      return;
+    }
+    if (!formData.role) {
+      setUserModalTab('permissoes');
+      setUserFormError('Selecione a Função do usuário.');
+      return;
+    }
+    if (formData.role === UserRole.SCHOOL && !formData.schoolId) {
+      setUserModalTab('permissoes');
+      setUserFormError('Selecione a Autoescola Vinculada.');
+      return;
+    }
+    if (restrictedRole && formData.allowedModules.length === 0) {
+      setUserModalTab('permissoes');
+      setUserFormError('Selecione ao menos um checkbox em Módulos Permitidos.');
+      return;
+    }
+    if (needsLocationSelection && formData.allowedLocationIds.length === 0) {
+      setUserModalTab('permissoes');
+      setUserFormError('Selecione ao menos um checkbox em Locais de Acesso — CNH do Brasil.');
+      return;
+    }
+    if (!cleanEmail) {
+      setUserModalTab('contato');
+      setUserFormError('Informe o E-mail na aba Contato & Segurança.');
+      return;
+    }
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+      setUserModalTab('contato');
+      setUserFormError('Informe um E-mail válido na aba Contato & Segurança.');
+      return;
+    }
+
     try {
-      const payload: any = { ...formData };
+      const payload: any = {
+        ...formData,
+        name: cleanName,
+        login: cleanLogin,
+        email: cleanEmail,
+      };
       // Only persist allowedModules/allowedLocationIds/allowedCadastroTabs for OPERATOR and SUPERVISOR roles
-      if (formData.role !== UserRole.OPERATOR && formData.role !== UserRole.SUPERVISOR) {
+      if (!restrictedRole) {
         delete payload.allowedModules;
         delete payload.allowedLocationIds;
         delete payload.allowedCadastroTabs;
@@ -195,16 +252,12 @@ const UsersManager: React.FC<{ user: User }> = ({ user }) => {
       if (editingUser) {
         await api.updateUser(editingUser.id, payload);
       } else {
-        if (users.some(u => u.login === formData.login)) {
-            alert("Este login já está em uso.");
-            return;
-        }
         await api.createUser(payload);
       }
       setIsModalOpen(false);
       fetchData();
     } catch (err: any) {
-      alert('Erro ao salvar: ' + (err.message || "Verifique os dados"));
+      setUserFormError('Erro ao salvar: ' + (err.message || 'Verifique os dados'));
     }
   };
 
@@ -433,31 +486,35 @@ const UsersManager: React.FC<{ user: User }> = ({ user }) => {
             </div>
 
             {/* Tab Content */}
-            <form onSubmit={handleSave} className="flex flex-col flex-1 min-h-0">
+            <form onSubmit={handleSave} noValidate className="flex flex-col flex-1 min-h-0">
               <div className="flex-1 overflow-y-auto px-6 py-5 space-y-4">
 
                 {/* TAB: DADOS */}
                 {userModalTab === 'dados' && (
                   <>
                     <div>
-                      <label className="block text-sm font-medium text-gray-700 mb-1">Nome Completo</label>
+                      <label className="block text-sm font-medium text-gray-700 mb-1">
+                        Nome Completo <span className="text-red-500">*</span>
+                      </label>
                       <input
                         required
                         type="text"
                         className="w-full border border-gray-200 rounded-lg p-2.5 bg-white text-gray-900 text-sm focus:ring-2 focus:ring-blue-500 focus:border-transparent outline-none"
                         value={formData.name}
-                        onChange={e => setFormData({...formData, name: e.target.value})}
+                        onChange={e => { setUserFormError(''); setFormData({...formData, name: e.target.value}); }}
                         placeholder="Nome completo do usuário"
                       />
                     </div>
                     <div>
-                      <label className="block text-sm font-medium text-gray-700 mb-1">Login (Usuário)</label>
+                      <label className="block text-sm font-medium text-gray-700 mb-1">
+                        Login (Usuário) <span className="text-red-500">*</span>
+                      </label>
                       <input
                         required
                         type="text"
                         className={`w-full border border-gray-200 rounded-lg p-2.5 text-sm focus:ring-2 focus:ring-blue-500 focus:border-transparent outline-none ${editingUser ? 'bg-gray-50 text-gray-500 cursor-not-allowed' : 'bg-white text-gray-900'}`}
                         value={formData.login}
-                        onChange={handleLoginChange}
+                        onChange={e => { setUserFormError(''); handleLoginChange(e); }}
                         placeholder="apenas letras minúsculas"
                         readOnly={!!editingUser}
                         title={editingUser ? "Não é possível alterar o login" : "Apenas letras minúsculas, sem espaço"}
@@ -477,12 +534,16 @@ const UsersManager: React.FC<{ user: User }> = ({ user }) => {
                 {userModalTab === 'permissoes' && (
                   <>
                     <div>
-                      <label className="block text-sm font-medium text-gray-700 mb-1">Função</label>
+                      <label className="block text-sm font-medium text-gray-700 mb-1">
+                        Função <span className="text-red-500">*</span>
+                      </label>
                       <select
+                        required
                         className="w-full border border-gray-200 rounded-lg p-2.5 bg-white text-gray-900 text-sm focus:ring-2 focus:ring-blue-500 outline-none"
                         value={formData.role}
-                        onChange={e => setFormData({...formData, role: e.target.value as UserRole})}
+                        onChange={e => { setUserFormError(''); setFormData({...formData, role: e.target.value as UserRole}); }}
                       >
+                        <option value="" disabled>Selecione...</option>
                         <option value={UserRole.ADMIN}>Admin</option>
                         <option value={UserRole.SUPERVISOR}>Supervisor</option>
                         <option value={UserRole.OPERATOR}>Operador</option>
@@ -494,12 +555,14 @@ const UsersManager: React.FC<{ user: User }> = ({ user }) => {
 
                     {formData.role === UserRole.SCHOOL && (
                       <div>
-                        <label className="block text-sm font-medium text-gray-700 mb-1">Autoescola Vinculada</label>
+                        <label className="block text-sm font-medium text-gray-700 mb-1">
+                          Autoescola Vinculada <span className="text-red-500">*</span>
+                        </label>
                         <select
                           required
                           className="w-full border border-gray-200 rounded-lg p-2.5 bg-white text-gray-900 text-sm focus:ring-2 focus:ring-blue-500 outline-none"
                           value={formData.schoolId}
-                          onChange={e => setFormData({...formData, schoolId: e.target.value})}
+                          onChange={e => { setUserFormError(''); setFormData({...formData, schoolId: e.target.value}); }}
                         >
                           <option value="">Selecione...</option>
                           {schools.map(s => (
@@ -511,7 +574,9 @@ const UsersManager: React.FC<{ user: User }> = ({ user }) => {
 
                     {(formData.role === UserRole.OPERATOR || formData.role === UserRole.SUPERVISOR) && (
                       <div>
-                        <label className="block text-sm font-medium text-gray-700 mb-2">Módulos Permitidos</label>
+                        <label className="block text-sm font-medium text-gray-700 mb-2">
+                          Módulos Permitidos <span className="text-red-500">*</span>
+                        </label>
                         <div className="space-y-2 border border-gray-200 rounded-lg p-3 bg-gray-50">
                           {(['cnh', 'cfc', 'pcd'] as OperatorModule[]).map(mod => {
                             const labels: Record<string, string> = { cnh: 'CNH do Brasil', cfc: 'Exame Prático CFC', pcd: 'Exame Prático PCD' };
@@ -583,8 +648,9 @@ const UsersManager: React.FC<{ user: User }> = ({ user }) => {
 
                     {(formData.role === UserRole.OPERATOR || formData.role === UserRole.SUPERVISOR) && formData.allowedModules.includes('cnh') && examLocations.length > 0 && (
                       <div>
-                        <label className="block text-sm font-medium text-gray-700 mb-1">Locais de Acesso — CNH do Brasil</label>
-                        <p className="text-xs text-gray-400 mb-2">Deixe em branco para liberar todos os locais.</p>
+                        <label className="block text-sm font-medium text-gray-700 mb-1">
+                          Locais de Acesso — CNH do Brasil <span className="text-red-500">*</span>
+                        </label>
                         <div className="space-y-2 border border-gray-200 rounded-lg p-3 bg-gray-50 max-h-36 overflow-y-auto">
                           {examLocations.map(loc => {
                             const locCity = cities.find(c => c.id === loc.cityId);
@@ -596,6 +662,7 @@ const UsersManager: React.FC<{ user: User }> = ({ user }) => {
                                   type="checkbox"
                                   checked={isChecked}
                                   onChange={e => {
+                                    setUserFormError('');
                                     const next = e.target.checked
                                       ? [...formData.allowedLocationIds, loc.id]
                                       : formData.allowedLocationIds.filter(id => id !== loc.id);
@@ -608,6 +675,9 @@ const UsersManager: React.FC<{ user: User }> = ({ user }) => {
                             );
                           })}
                         </div>
+                        {formData.allowedLocationIds.length === 0 && (
+                          <p className="text-xs text-red-500 mt-1">Selecione ao menos um local de acesso.</p>
+                        )}
                       </div>
                     )}
 
@@ -628,15 +698,18 @@ const UsersManager: React.FC<{ user: User }> = ({ user }) => {
                 {userModalTab === 'contato' && (
                   <>
                     <div>
-                      <label className="block text-sm font-medium text-gray-700 mb-1">E-mail</label>
+                      <label className="block text-sm font-medium text-gray-700 mb-1">
+                        E-mail <span className="text-red-500">*</span>
+                      </label>
                       <input
+                        required
                         type="email"
                         className="w-full border border-gray-200 rounded-lg p-2.5 bg-white text-gray-900 text-sm focus:ring-2 focus:ring-blue-500 outline-none"
                         value={formData.email}
-                        onChange={e => setFormData({...formData, email: e.target.value})}
+                        onChange={e => { setUserFormError(''); setFormData({...formData, email: e.target.value}); }}
                         placeholder="exemplo@email.com"
                       />
-                      <p className="text-xs text-gray-400 mt-1">Necessário para recuperação de senha e verificação em 2 etapas.</p>
+                      <p className="text-xs text-gray-400 mt-1">Obrigatório para recuperação de senha e verificação em 2 etapas.</p>
                     </div>
                     <label className="flex items-start gap-3 cursor-pointer select-none p-4 rounded-xl border border-gray-200 hover:bg-gray-50 transition-colors">
                       <input
@@ -674,6 +747,12 @@ const UsersManager: React.FC<{ user: User }> = ({ user }) => {
                   </>
                 )}
               </div>
+
+              {userFormError && (
+                <div role="alert" className="mx-6 mb-3 px-3 py-2 rounded-lg bg-red-50 border border-red-200 text-xs font-medium text-red-700">
+                  {userFormError}
+                </div>
+              )}
 
               {/* Footer */}
               <div className="flex items-center justify-between px-6 py-4 border-t border-gray-100 bg-gray-50/60 rounded-b-xl">
@@ -847,11 +926,29 @@ const SchoolsManager: React.FC<{ user: User }> = ({ user }) => {
       }),
     ]);
 
+    // ── Escala Provisória: normaliza provisórias vencidas antes de qualquer ativação ──
+    // Uma provisória com todas as specificDates passadas NUNCA pode ser reativada:
+    // o `activateFrom` vencido fazia a tela alternar provisória ↔ principal a cada
+    // carregamento e a sincronização apagava as vagas futuras já geradas.
+    const expiredProvSchools = schools
+      .map(school => ({ school, normalized: normalizeExpiredProvisionalActivation(school, todayStr) }))
+      .filter(item => item.normalized.changed);
+    if (expiredProvSchools.length > 0) {
+      await Promise.all(expiredProvSchools.map(({ school, normalized }) =>
+        api.updateSchool(school.id, {
+          provisionalSchedule: normalized.provisionalSchedule!,
+          ...(normalized.mainChanged && normalized.mainSchedule ? { mainSchedule: normalized.mainSchedule } : {}),
+        }),
+      ));
+      schools = await api.getSchoolsAsync();
+    }
+
     // ── Auto-ativar provisória quando activateFrom <= hoje ──
     const schoolsToActivateProv = schools.filter(s => {
       const prov = s.provisionalSchedule;
       if (!prov || prov.active) return false;           // já ativa ou sem escala provisória
       if (!prov.activateFrom) return false;              // sem data automática
+      if (normalizeExpiredProvisionalActivation(s, todayStr).changed) return false; // provisória vencida
       return prov.activateFrom <= todayStr;              // data chegou
     });
     if (schoolsToActivateProv.length > 0) {
@@ -874,6 +971,7 @@ const SchoolsManager: React.FC<{ user: User }> = ({ user }) => {
     if (schoolsNeedingSwitch.length > 0) {
       await Promise.all(schoolsNeedingSwitch.map(s => {
         const updatedProv = { ...s.provisionalSchedule!, active: false };
+        delete updatedProv.activateFrom;
         const updatedMain = s.mainSchedule ? { ...s.mainSchedule, active: true } : s.mainSchedule;
         return api.updateSchool(s.id, { provisionalSchedule: updatedProv, mainSchedule: updatedMain });
       }));
@@ -1148,7 +1246,8 @@ const SchoolsManager: React.FC<{ user: User }> = ({ user }) => {
           name: formData.name!,
           login: login,
           role: UserRole.SCHOOL,
-          schoolId: createdSchool.id
+          schoolId: createdSchool.id,
+          ...(formData.email?.trim() ? { email: formData.email.trim() } : {}),
         });
       }
       setIsModalOpen(false);

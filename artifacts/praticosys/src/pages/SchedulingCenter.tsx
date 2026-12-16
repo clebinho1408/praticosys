@@ -1429,7 +1429,7 @@ Estamos confirmando sua presença na Prova Prática *(Categoria {CATEGORIA})* [C
                         <div className="text-sm font-bold text-red-600 mb-1">{locCity.name}</div>
                       );
                     })()}
-                    <div className="flex items-center gap-2 text-gray-500 text-sm mb-4">
+                    <div className="flex items-center gap-2 text-gray-500 text-sm">
                         <Clock className="h-4 w-4" /> {s.time}
                     </div>
                     {s.status === 'OPEN' && <ClosingCountdown date={s.date} time={s.time} />}
@@ -1445,7 +1445,7 @@ Estamos confirmando sua presença na Prova Prática *(Categoria {CATEGORIA})* [C
                             <span>Erro ao enviar e-mail</span>
                         </div>
                     )}
-                    <div className="space-y-2 border-t pt-4">
+                    <div className="space-y-2 border-t pt-4 mt-3">
                         <div className="flex items-center gap-2 text-sm text-gray-600">
                             <UserIcon className="h-4 w-4 opacity-50" />
                             <span className="truncate">{s.examinerIds.length > 0 ? s.examinerIds.map(id => getExaminerName(id)).join(', ') : 'Sem examinador'}</span>
@@ -1456,7 +1456,7 @@ Estamos confirmando sua presença na Prova Prática *(Categoria {CATEGORIA})* [C
                         </div>
                     </div>
                   </div>
-                  <div className="bg-gray-50 px-5 py-3 border-t flex justify-between items-center rounded-b-xl">
+                  <div className="bg-gray-50 px-5 py-3 border-t flex justify-between items-center gap-2 rounded-b-xl">
                       <div className="flex gap-4 text-[10px] font-bold uppercase text-gray-400">
                           <span>Moto: {allRequests.filter(r => r.scheduleId === s.id && r.scheduledCategory === 'A').length}/{s.maxSlotsA}</span>
                           <span>Carro: {allRequests.filter(r => r.scheduleId === s.id && r.scheduledCategory === 'B').length}/{s.maxSlotsB}</span>

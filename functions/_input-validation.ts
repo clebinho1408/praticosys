@@ -294,3 +294,64 @@ export function validateMutationPayload(route: string, body: Record<string, unkn
   }
   return 'Formato de dados inválido para esta operação.';
 }
+
+const SIMPLE_EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+export function validateUserRequiredFields(input: {
+  mode: 'create' | 'update';
+  payload: Record<string, any>;
+  existingUser?: Record<string, any> | null;
+  examLocationsCount: number;
+}): string | null {
+  const { mode, payload, existingUser, examLocationsCount } = input;
+  const isProfileMutation =
+    mode === 'create' ||
+    ['name', 'login', 'role', 'email', 'allowedModules', 'allowedLocationIds'].some(k =>
+      Object.prototype.hasOwnProperty.call(payload, k),
+    );
+  if (!isProfileMutation) return null;
+
+  const effectiveName = String(
+    Object.prototype.hasOwnProperty.call(payload, 'name') ? payload.name : existingUser?.name ?? '',
+  ).trim();
+  if (!effectiveName) return 'O campo Nome Completo é obrigatório.';
+
+  const effectiveLogin = String(
+    Object.prototype.hasOwnProperty.call(payload, 'login') ? payload.login : existingUser?.login ?? '',
+  ).trim();
+  if (!effectiveLogin) return 'O campo Login (Usuário) é obrigatório.';
+
+  const effectiveRole = String(
+    Object.prototype.hasOwnProperty.call(payload, 'role') ? payload.role : existingUser?.role ?? '',
+  ).trim();
+  if (!effectiveRole) return 'O campo Função é obrigatório.';
+
+  const hasEmailProp = Object.prototype.hasOwnProperty.call(payload, 'email');
+  const effectiveEmail = String(hasEmailProp ? payload.email : existingUser?.email ?? '').trim();
+  if (hasEmailProp || effectiveRole !== 'SCHOOL') {
+    if (!effectiveEmail) return 'O campo E-mail é obrigatório.';
+    if (!SIMPLE_EMAIL_RE.test(effectiveEmail)) return 'Informe um E-mail válido.';
+  }
+
+  if (effectiveRole === 'OPERATOR' || effectiveRole === 'SUPERVISOR') {
+    const rawMods = Object.prototype.hasOwnProperty.call(payload, 'allowedModules')
+      ? payload.allowedModules
+      : existingUser?.allowedModules;
+    const modules = Array.isArray(rawMods) ? rawMods.filter(Boolean) : [];
+    if (modules.length === 0) {
+      return 'Selecione ao menos um checkbox em Módulos Permitidos.';
+    }
+
+    if (modules.includes('cnh') && examLocationsCount > 0) {
+      const rawLocs = Object.prototype.hasOwnProperty.call(payload, 'allowedLocationIds')
+        ? payload.allowedLocationIds
+        : existingUser?.allowedLocationIds;
+      const locs = Array.isArray(rawLocs) ? rawLocs.filter(Boolean) : [];
+      if (locs.length === 0) {
+        return 'Selecione ao menos um checkbox em Locais de Acesso — CNH do Brasil.';
+      }
+    }
+  }
+
+  return null;
+}

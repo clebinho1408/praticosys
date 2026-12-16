@@ -18,7 +18,7 @@ import {
   BancaResult
 } from '../types';
 import { fixedScaleDay, planFixedScales, rotationCandidates } from '../lib/cfcFixedRotation';
-import { businessDate, isCalendarDate, isValidScaleTime, normalizeScaleTime, resolveSchoolScaleForDate, scaleWeekday } from '../../../../functions/_school-schedule';
+import { businessDate, isCalendarDate, isValidScaleTime, normalizeExpiredProvisionalActivation, normalizeScaleTime, resolveSchoolScaleForDate, scaleWeekday } from '../../../../functions/_school-schedule';
 import { MAX_ROTATION_AVAILABILITY_DAYS, addCalendarDays, filterUpcomingExaminerRotationDates, formatRotationDateBR, isSystemDateBlockedForRotation, isTimeWithinWindow, resolveExaminerSchoolRotationConstraints, syncAllSchoolsRotationSchedules, validateExaminerRotationDatesUpdate } from '../../../../functions/_school-rotation';
 import type { FixedCommitment } from '../lib/cfcFixedRotation';
 import { isDateBlocked, isDateInPast } from '../lib/dateBlocking';
@@ -559,16 +559,38 @@ const CFCSchedulingCenter: React.FC<CFCSchedulingCenterProps> = ({ user }) => {
         setExaminers(exms);
       }
 
-      // ── Auto-ativar escala provisória quando activateFrom <= hoje ──
+      // ── Escala Provisória: normaliza provisórias vencidas e só então ativa as vigentes ──
+      // Uma provisória com todas as specificDates já passadas NUNCA pode ser reativada:
+      // antes, a tela alternava provisória ↔ principal a cada carregamento (o
+      // `activateFrom` vencido continuava lá) e a sincronização de escalas apagava
+      // as vagas futuras já geradas da autoescola.
       let currentSchools = schs;
+      const canManageSchoolScales = user.role === UserRole.ADMIN ||
+        (user.role === UserRole.SUPERVISOR && user.allowedModules?.includes('cadastro') && user.allowedCadastroTabs?.includes('autoescolas'));
+
+      const schoolsWithExpiredProv = currentSchools
+        .map(school => ({ school, normalized: normalizeExpiredProvisionalActivation(school, todayStr) }))
+        .filter(item => item.normalized.changed);
+      if (schoolsWithExpiredProv.length > 0 && canManageSchoolScales) {
+        await Promise.all(schoolsWithExpiredProv.map(({ school, normalized }) =>
+          api.updateSchool(school.id, {
+            provisionalSchedule: normalized.provisionalSchedule!,
+            ...(normalized.mainChanged && normalized.mainSchedule ? { mainSchedule: normalized.mainSchedule } : {}),
+          }).catch(() => null),
+        ));
+        currentSchools = await api.getSchoolsAsync();
+      }
+
+      // ── Auto-ativar escala provisória quando activateFrom <= hoje ──
       const schoolsToActivateProv = currentSchools.filter(s => {
         const prov = s.provisionalSchedule;
         if (!prov || prov.active) return false;
         if (!prov.activateFrom) return false;
+        // Provisória vencida: nunca reativar (ver normalizeExpiredProvisionalActivation).
+        if (normalizeExpiredProvisionalActivation(s, todayStr).changed) return false;
         return prov.activateFrom <= todayStr;
       });
-      if (schoolsToActivateProv.length > 0 && (user.role === UserRole.ADMIN ||
-        (user.role === UserRole.SUPERVISOR && user.allowedModules?.includes('cadastro') && user.allowedCadastroTabs?.includes('autoescolas')))) {
+      if (schoolsToActivateProv.length > 0 && canManageSchoolScales) {
         await Promise.all(schoolsToActivateProv.map(s => {
           const updatedProv = { ...s.provisionalSchedule!, active: true };
           const updatedMain = s.mainSchedule ? { ...s.mainSchedule, active: false } : s.mainSchedule;
@@ -577,24 +599,7 @@ const CFCSchedulingCenter: React.FC<CFCSchedulingCenterProps> = ({ user }) => {
         currentSchools = await api.getSchoolsAsync();
       }
 
-      // ── Auto-desativar provisória quando todas as specificDates passaram ──
-      const schoolsNeedingSwitch = currentSchools.filter(s => {
-        const prov = s.provisionalSchedule;
-        if (!prov?.active) return false;
-        const dates = Array.isArray(prov.specificDates) ? prov.specificDates : [];
-        if (dates.length === 0) return false;
-        return dates.every((d: any) => d.date < todayStr);
-      });
-      if (schoolsNeedingSwitch.length > 0 && (user.role === UserRole.ADMIN ||
-        (user.role === UserRole.SUPERVISOR && user.allowedModules?.includes('cadastro') && user.allowedCadastroTabs?.includes('autoescolas')))) {
-        await Promise.all(schoolsNeedingSwitch.map(s => {
-          const updatedProv = { ...s.provisionalSchedule!, active: false };
-          const updatedMain = s.mainSchedule ? { ...s.mainSchedule, active: true } : s.mainSchedule;
-          return api.updateSchool(s.id, { provisionalSchedule: updatedProv, mainSchedule: updatedMain });
-        }));
-        currentSchools = await api.getSchoolsAsync();
-      }
-      if (schoolsToActivateProv.length > 0 || schoolsNeedingSwitch.length > 0) {
+      if (schoolsWithExpiredProv.length > 0 || schoolsToActivateProv.length > 0) {
         setSchools(currentSchools);
       }
     } catch (error) {
@@ -2402,54 +2407,62 @@ const CFCSchedulingCenter: React.FC<CFCSchedulingCenterProps> = ({ user }) => {
                               const reqSchool = schools.find(s => s.id === req.schoolId);
                               return (
                               <div key={req.id} className="p-4 border border-slate-200 rounded-xl bg-slate-50 space-y-3 shadow-sm min-w-0">
-                                <div className="flex justify-between items-start gap-2 border-b border-slate-200 pb-2 min-w-0">
-                                  <div className="flex flex-col min-w-0">
+                                <div className="flex justify-between items-start gap-2 min-w-0">
+                                  <div className="flex flex-col items-start min-w-0">
                                     <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">Autoescola</span>
                                     <div className="flex items-center gap-1.5 min-w-0">
                                       <span className="font-black text-slate-800 uppercase text-sm break-words">{getSchoolName(req.schoolId)}</span>
+                                    </div>
+                                  </div>
+                                  <div className="flex flex-col items-end shrink-0">
+                                    <div className="bg-green-100 text-green-700 px-2 py-1 rounded text-[10px] font-bold uppercase shrink-0">
+                                      Confirmada
+                                    </div>
+                                  </div>
+                                </div>
+                                {(Boolean(reqSchool?.cnhBrasilProfile) || (req.schoolId && !['PCD', 'CNH_BRASIL'].includes(req.schoolId))) && (
+                                  <div className="border-t border-slate-200 pt-3">
+                                    <div className="flex flex-nowrap items-center justify-center gap-2">
+                                      {reqSchool?.cnhBrasilProfile && (
+                                        <button
+                                          type="button"
+                                          data-testid={`examiner-cnh-students-btn-${req.id}`}
+                                          onClick={() => {
+                                            const matched = findMatchingCnhBancaForConfirmedSlot(req, reqSchool, examinerSchedules);
+                                            setCnhStudentsModalContext({
+                                              schoolName: reqSchool.name || getSchoolName(req.schoolId),
+                                              examDateLabel: formatDate(req.scheduledDate),
+                                              examTimeLabel: req.scheduledTime || '08:00',
+                                              bancaCode: matched?.code ?? null,
+                                              scheduleId: matched?.id ?? null,
+                                            });
+                                          }}
+                                          className="flex-1 min-w-0 inline-flex items-center justify-center gap-1.5 px-3 py-1.5 text-white bg-blue-400 hover:bg-blue-500 border border-blue-500 rounded-lg text-[11px] font-bold uppercase tracking-wide transition-colors"
+                                          title={`Lista de alunos agendados - ${getSchoolName(req.schoolId)}`}
+                                          aria-label={`Lista de alunos agendados - ${getSchoolName(req.schoolId)}`}
+                                        >
+                                          <ClipboardList className="h-3.5 w-3.5 shrink-0" />
+                                          <span className="truncate">Lista</span>
+                                        </button>
+                                      )}
                                       {req.schoolId && !['PCD', 'CNH_BRASIL'].includes(req.schoolId) && (
-                                        <button 
+                                        <button
                                           type="button"
                                           onClick={() => {
                                             if (reqSchool) setSelectedSchoolForAddress(reqSchool);
                                           }}
-                                          className="p-1 text-blue-600 hover:bg-blue-50 rounded-full transition-colors shrink-0"
+                                          className="flex-1 min-w-0 inline-flex items-center justify-center gap-1.5 px-3 py-1.5 text-white bg-sky-400 hover:bg-sky-500 border border-sky-500 rounded-lg text-[11px] font-bold uppercase tracking-wide transition-colors"
                                           title="Consultar Endereços"
                                           aria-label={`Consultar Endereços - ${getSchoolName(req.schoolId)}`}
                                         >
-                                          <MapPin className="h-3.5 w-3.5" />
+                                          <MapPin className="h-3.5 w-3.5 shrink-0" />
+                                          <span className="truncate">Endereços</span>
                                         </button>
                                       )}
                                     </div>
                                   </div>
-                                  <div className="flex flex-col items-end gap-1.5 shrink-0">
-                                    <div className="bg-green-100 text-green-700 px-2 py-1 rounded text-[10px] font-bold uppercase shrink-0">
-                                      Confirmada
-                                    </div>
-                                    {reqSchool?.cnhBrasilProfile && (
-                                      <button
-                                        type="button"
-                                        data-testid={`examiner-cnh-students-btn-${req.id}`}
-                                        onClick={() => {
-                                          const matched = findMatchingCnhBancaForConfirmedSlot(req, reqSchool, examinerSchedules);
-                                          setCnhStudentsModalContext({
-                                            schoolName: reqSchool.name || getSchoolName(req.schoolId),
-                                            examDateLabel: formatDate(req.scheduledDate),
-                                            examTimeLabel: req.scheduledTime || '08:00',
-                                            bancaCode: matched?.code ?? null,
-                                            scheduleId: matched?.id ?? null,
-                                          });
-                                        }}
-                                        className="inline-flex items-center justify-center gap-1 px-2.5 py-1 text-emerald-700 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 rounded text-[11px] font-bold uppercase tracking-wide transition-colors shrink-0"
-                                        title={`Lista de alunos agendados - ${getSchoolName(req.schoolId)}`}
-                                      >
-                                        <ClipboardList className="h-3 w-3 shrink-0" />
-                                        <span>Lista</span>
-                                      </button>
-                                    )}
-                                  </div>
-                                </div>
-                                <div className="grid grid-cols-2 gap-4">
+                                )}
+                                <div className="border-t border-slate-200 pt-3 grid grid-cols-2 gap-4">
                                   <div className="flex flex-col">
                                     <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">Tipo</span>
                                     <span className="text-sm">{renderRequestTypeText(req)}</span>

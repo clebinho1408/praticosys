@@ -11,9 +11,10 @@ import {
   cfcScheduleSlots,
   cfcRequests,
   cnhbrasilRequests,
+  pcdRequests,
 } from '../../db/schema.js';
 import { eq, sql } from 'drizzle-orm';
-import { schoolPauseValidation } from '../_school-schedule.js';
+import { businessDate, normalizeExpiredProvisionalActivation, schoolPauseValidation } from '../_school-schedule.js';
 import { cnhSchoolScaleConflict } from '../_cnh-time-conflicts.js';
 import { schoolYardsValidation } from '../_school-yards.js';
 import {
@@ -22,6 +23,7 @@ import {
 } from '../_cnh-auto-bancas.js';
 import {
   cleanupDerivedSchedulesOnSchoolDelete,
+  findLinkedBancaConflictOnSchoolUpdate,
   syncAllRotationSchedulesOnDb,
   syncDerivedSchedulesOnSchoolUpdate,
 } from '../_school-sync-propagation.js';
@@ -118,8 +120,37 @@ export const onRequest: PagesFunction<{ DATABASE_URL: string }> = async ({ reque
       if (updates.mainSchedule !== undefined) {
         updates.mainSchedule = mergePreservedAutoCnhBancaLinks(updates.mainSchedule, current.mainSchedule);
       }
+      // Escala Provisória vencida nunca pode ser reativada: com o `activateFrom` no
+      // passado, cada carregamento alternava provisória ↔ principal e a sincronização
+      // apagava as provas confirmadas futuras da autoescola.
+      const normalizedExpired = normalizeExpiredProvisionalActivation(
+        {
+          mainSchedule: updates.mainSchedule !== undefined ? updates.mainSchedule : current.mainSchedule,
+          provisionalSchedule: updates.provisionalSchedule !== undefined ? updates.provisionalSchedule : current.provisionalSchedule,
+        },
+        businessDate(),
+      );
+      if (normalizedExpired.changed) {
+        updates.provisionalSchedule = normalizedExpired.provisionalSchedule;
+        if (normalizedExpired.mainChanged && normalizedExpired.mainSchedule) {
+          updates.mainSchedule = normalizedExpired.mainSchedule;
+        }
+      }
       const conflict = cnhSchoolScaleConflict({ ...current, ...updates, id }, existing);
       if (conflict) return error(conflict, 409);
+      const [allBancas, allBlockedDates, allSettings] = await Promise.all([
+        db.select().from(examSchedules),
+        db.select().from(blockedDates),
+        db.select().from(systemSettings),
+      ]);
+      const linkedBancaConflict = findLinkedBancaConflictOnSchoolUpdate({
+        currentSchool: current,
+        updatedSchool: { ...current, ...updates, id },
+        schedules: allBancas,
+        blockedDates: allBlockedDates,
+        systemSettings: allSettings[0] ?? null,
+      });
+      if (linkedBancaConflict) return error(linkedBancaConflict, 409);
       const updated = await db.update(drivingSchools).set(updates).where(eq(drivingSchools.id, id)).returning();
       const updatedSchool = updated[0] ?? { ...current, ...updates, id };
       await syncDerivedSchedulesOnSchoolUpdate(
@@ -131,6 +162,7 @@ export const onRequest: PagesFunction<{ DATABASE_URL: string }> = async ({ reque
           cfcScheduleSlots,
           cfcRequests,
           cnhbrasilRequests,
+          pcdRequests,
           blockedDates,
           systemSettings,
         },

@@ -22,11 +22,15 @@ import {
   Instructor,
   Examiner,
   ExamSchedule,
+  ExamLocation,
   City,
   SystemSettings,
 } from "../types";
 import { NotificationModal } from "../components/NotificationModal";
 import AccreditedVehiclesDialog from "../components/AccreditedVehiclesDialog";
+import QuickScheduleModal from "../components/cnh/QuickScheduleModal";
+import { buildAvailableDatesText } from "../lib/schedulingMessages";
+import type { DatesCategoryFilter } from "../lib/schedulingMessages";
 import {
   Plus,
   Search,
@@ -48,6 +52,7 @@ import {
   UserCheck,
   FileSearch,
   Copy,
+  CalendarCheck,
 } from "lucide-react";
 
 const validateCPF = (cpf: string) => {
@@ -155,6 +160,13 @@ const RequestManager: React.FC<RequestManagerProps> = ({
   const [schedules, setSchedules] = useState<ExamSchedule[]>([]);
   const [cities, setCities] = useState<City[]>([]);
   const [settings, setSettings] = useState<SystemSettings | null>(null);
+  const [examLocations, setExamLocations] = useState<ExamLocation[]>([]);
+  // Botão "Copiar datas" (mesmo comportamento do menu Bancas)
+  const [copyDatesMenuOpen, setCopyDatesMenuOpen] = useState(false);
+  const [copyDatesCategory, setCopyDatesCategory] = useState<DatesCategoryFilter | null>(null);
+  const [copiedDates, setCopiedDates] = useState(false);
+  // Modal de agendamento rápido (somente Administrador)
+  const [quickScheduleTarget, setQuickScheduleTarget] = useState<ExamRequest | null>(null);
   const [loading, setLoading] = useState(true);
   const [searchTerm, setSearchTerm] = useState("");
   const [statusFilter, setStatusFilter] = useState<string>("ALL");
@@ -246,7 +258,7 @@ const RequestManager: React.FC<RequestManagerProps> = ({
   const fetchRequests = async (silent = false) => {
     if (!silent) setLoading(true);
     try {
-      const [data, instructorsData, examinersData, schedulesData, citiesData, settingsData] =
+      const [data, instructorsData, examinersData, schedulesData, citiesData, settingsData, locationsData] =
         await Promise.all([
           api.getRequests(),
           api.getInstructorsAsync(),
@@ -254,12 +266,14 @@ const RequestManager: React.FC<RequestManagerProps> = ({
           api.getSchedules(),
           api.getCities(),
           api.getSettings(),
+          api.getExamLocations(),
         ]);
       setInstructors(instructorsData);
       setExaminers(examinersData);
       setSchedules(schedulesData);
       setCities(citiesData);
       setSettings(settingsData);
+      setExamLocations(locationsData);
       setAllGlobalRequests(data);
       let filtered = data;
 
@@ -328,6 +342,17 @@ const RequestManager: React.FC<RequestManagerProps> = ({
   useEffect(() => {
     fetchRequests();
   }, [user, typeFilter]);
+
+  // Fecha o menu dropdown de copiar datas ao clicar fora
+  useEffect(() => {
+    if (!copyDatesMenuOpen) return;
+    const close = () => {
+      setCopyDatesMenuOpen(false);
+      setCopyDatesCategory(null);
+    };
+    document.addEventListener("click", close);
+    return () => document.removeEventListener("click", close);
+  }, [copyDatesMenuOpen]);
 
   // Process Notification Queue
   useEffect(() => {
@@ -894,6 +919,14 @@ const RequestManager: React.FC<RequestManagerProps> = ({
     fetchRequests(true);
   };
 
+  // Destaque amarelo claro — mesma marcação aplicada quando o comprovante é
+  // copiado lá dentro da banca (rowColor = 'orange'). Não se aplica ao card
+  // Aguardando Agendamento.
+  const rowHighlight = (req: ExamRequest, statusGroup?: string) => {
+    if (statusGroup === ExamStatus.WAITING_SCHEDULING) return "";
+    return (req as any).rowColor === "orange" ? "bg-yellow-50" : "";
+  };
+
   const renderActions = (req: ExamRequest, statusGroup: string) => {
     const isAnalysis = req.status === ExamStatus.IN_ANALYSIS;
 
@@ -993,13 +1026,24 @@ const RequestManager: React.FC<RequestManagerProps> = ({
             )}
             {(req.status === ExamStatus.WAITING_SCHEDULING || req.status === ExamStatus.SCHEDULED) && isAdminOpSup && (
               (user.role === UserRole.SUPERVISOR || user.role === UserRole.ADMIN) ? (
-                <button
-                  onClick={() => openCreateModal(req)}
-                  className="p-1.5 border border-gray-200 rounded hover:bg-gray-100 text-gray-500"
-                  title="Editar dados do candidato"
-                >
-                  <Edit className="h-4 w-4" />
-                </button>
+                <>
+                  {req.status === ExamStatus.WAITING_SCHEDULING && user.role === UserRole.ADMIN && (
+                    <button
+                      onClick={() => setQuickScheduleTarget(req)}
+                      className="px-2.5 py-1.5 bg-blue-600 text-white rounded text-xs font-bold flex items-center gap-1 hover:bg-blue-700 transition-colors whitespace-nowrap"
+                      title="Colocar candidato em uma banca aberta"
+                    >
+                      <CalendarCheck className="h-3.5 w-3.5" /> Agendar
+                    </button>
+                  )}
+                  <button
+                    onClick={() => openCreateModal(req)}
+                    className="p-1.5 border border-gray-200 rounded hover:bg-gray-100 text-gray-500"
+                    title="Editar dados do candidato"
+                  >
+                    <Edit className="h-4 w-4" />
+                  </button>
+                </>
               ) : (
                 <button
                   onClick={() => openCreateModal(req)}
@@ -1877,7 +1921,7 @@ const RequestManager: React.FC<RequestManagerProps> = ({
                     {/* Mobile View */}
                     <div className="block md:hidden divide-y divide-gray-100">
                       {dayItems.map((req) => (
-                        <div key={req.id} className="p-4 bg-white hover:bg-gray-50 transition-colors">
+                        <div key={req.id} className={`p-4 hover:bg-gray-50 transition-colors ${rowHighlight(req) || "bg-white"}`}>
                           <div className="flex justify-between items-start mb-2">
                             <div className="flex flex-col">
                               <span className="font-bold text-gray-800 uppercase text-sm">
@@ -1934,7 +1978,7 @@ const RequestManager: React.FC<RequestManagerProps> = ({
                         </thead>
                         <tbody className="divide-y divide-gray-50">
                           {dayItems.map((req) => (
-                            <tr key={req.id} className="hover:bg-gray-50 transition-colors">
+                            <tr key={req.id} className={`hover:bg-gray-50 transition-colors ${rowHighlight(req)}`}>
                               <td className="px-6 py-4 align-middle text-xs font-bold text-red-600">
                                 {(() => {
                                   const schedule = schedules.find(s => s.id === req.scheduleId);
@@ -2173,6 +2217,51 @@ const RequestManager: React.FC<RequestManagerProps> = ({
     return notYetChecked?.id ?? null;
   }, [groupedRequests, checkedRequests, isAdminOpSup]);
 
+  // ── Copiar datas e vagas das bancas abertas (mesmo botão do menu Bancas) ──
+  const handleCopyAvailableDates = (
+    filter: DatesCategoryFilter,
+    locationId: string | null = null,
+  ) => {
+    setCopyDatesMenuOpen(false);
+    setCopyDatesCategory(null);
+
+    const text = buildAvailableDatesText({
+      schedules,
+      allRequests: allGlobalRequests,
+      examLocations,
+      cities,
+      filter,
+      locationId,
+      type: typeFilter || undefined,
+    });
+
+    if (!text) {
+      alert("Não há bancas abertas com vagas para a categoria selecionada.");
+      return;
+    }
+
+    const markCopied = () => {
+      setCopiedDates(true);
+      setTimeout(() => setCopiedDates(false), 2500);
+    };
+    const copyWithFallback = () => {
+      const ta = document.createElement("textarea");
+      ta.value = text;
+      ta.style.position = "fixed";
+      ta.style.opacity = "0";
+      document.body.appendChild(ta);
+      ta.select();
+      document.execCommand("copy");
+      document.body.removeChild(ta);
+      markCopied();
+    };
+    if (navigator.clipboard?.writeText) {
+      navigator.clipboard.writeText(text).then(markCopied).catch(copyWithFallback);
+    } else {
+      copyWithFallback();
+    }
+  };
+
   // Determine visible statuses based on filter
   const allStatuses = [
     ExamStatus.IN_ANALYSIS,
@@ -2282,7 +2371,6 @@ const RequestManager: React.FC<RequestManagerProps> = ({
               <ChevronDown className="h-4 w-4 text-gray-400" />
             </div>
           </div>
-          {typeFilter === ExamType.COMMON && excludeRegularSchools && <AccreditedVehiclesDialog />}
           </div>
         </div>
       ) : (
@@ -2330,7 +2418,103 @@ const RequestManager: React.FC<RequestManagerProps> = ({
                 <ChevronDown className="h-4 w-4 text-gray-400" />
               </div>
             </div>
-            {typeFilter === ExamType.COMMON && excludeRegularSchools && <AccreditedVehiclesDialog />}
+
+            {/* Botão copiar datas — mesmo comportamento do menu Bancas */}
+            <div className="relative" onClick={(e) => e.stopPropagation()}>
+              <button
+                onClick={() => setCopyDatesMenuOpen((v) => !v)}
+                title="Copiar datas e vagas das bancas abertas"
+                className={`flex items-center gap-1.5 px-3 py-2 rounded-md border text-sm font-medium transition-all whitespace-nowrap ${
+                  copiedDates
+                    ? "bg-green-50 border-green-300 text-green-700"
+                    : "bg-white border-slate-200 text-gray-600 hover:bg-gray-50 hover:border-gray-300"
+                }`}
+              >
+                {copiedDates ? (
+                  <>
+                    <Check className="h-4 w-4" />
+                    <span>Copiado!</span>
+                  </>
+                ) : (
+                  <>
+                    <Copy className="h-4 w-4" />
+                    <span>Copiar datas</span>
+                    <ChevronDown className="h-3.5 w-3.5 ml-0.5" />
+                  </>
+                )}
+              </button>
+              {copyDatesMenuOpen && (
+                <div
+                  className="absolute right-0 top-full mt-1 z-50 bg-white border border-gray-200 rounded-lg shadow-lg min-w-[210px] py-1 text-sm"
+                  onClick={(e) => e.stopPropagation()}
+                >
+                  {!copyDatesCategory ? (
+                    <>
+                      <div className="px-4 py-1.5 text-[10px] font-bold text-gray-400 uppercase tracking-wider">
+                        Selecionar Categoria
+                      </div>
+                      <button
+                        onClick={() => setCopyDatesCategory("A")}
+                        className="w-full text-left px-4 py-2 hover:bg-gray-50 flex items-center gap-2"
+                      >
+                        <span>🏍️</span>
+                        <span>Categoria A</span>
+                      </button>
+                      <button
+                        onClick={() => setCopyDatesCategory("B")}
+                        className="w-full text-left px-4 py-2 hover:bg-gray-50 flex items-center gap-2"
+                      >
+                        <span>🚗</span>
+                        <span>Categoria B</span>
+                      </button>
+                      <div className="border-t border-gray-100 my-1" />
+                      <button
+                        onClick={() => setCopyDatesCategory("AB")}
+                        className="w-full text-left px-4 py-2 hover:bg-gray-50 flex items-center gap-2"
+                      >
+                        <span>🏍️🚗</span>
+                        <span>Categoria AB</span>
+                      </button>
+                    </>
+                  ) : (
+                    <>
+                      <div className="px-4 py-1.5 flex items-center gap-2">
+                        <button
+                          onClick={() => setCopyDatesCategory(null)}
+                          className="text-gray-400 hover:text-gray-700"
+                        >
+                          ‹
+                        </button>
+                        <span className="text-[10px] font-bold text-gray-400 uppercase tracking-wider">
+                          Local Padrão
+                        </span>
+                      </div>
+                      <button
+                        onClick={() => handleCopyAvailableDates(copyDatesCategory, null)}
+                        className="w-full text-left px-4 py-2 hover:bg-gray-50 flex items-center gap-2 text-gray-600"
+                      >
+                        <span>📋</span>
+                        <span>Todos os locais</span>
+                      </button>
+                      {examLocations.length > 0 && <div className="border-t border-gray-100 my-1" />}
+                      {examLocations.map((loc) => {
+                        const locCity = cities.find((c) => c.id === loc.cityId);
+                        return (
+                          <button
+                            key={loc.id}
+                            onClick={() => handleCopyAvailableDates(copyDatesCategory, loc.id)}
+                            className="w-full text-left px-4 py-2 hover:bg-gray-50 flex items-center gap-2"
+                          >
+                            <span>📍</span>
+                            <span>{locCity?.name || loc.cityId}</span>
+                          </button>
+                        );
+                      })}
+                    </>
+                  )}
+                </div>
+              )}
+            </div>
           </div>
 
           {/* Action Button (Right Side) */}
@@ -2561,7 +2745,7 @@ const RequestManager: React.FC<RequestManagerProps> = ({
                       return (
                         <div
                           key={req.id}
-                          className="p-4 bg-white hover:bg-gray-50 transition-colors"
+                          className={`p-4 hover:bg-gray-50 transition-colors ${rowHighlight(req, status) || "bg-white"}`}
                         >
                           <div className="flex justify-between items-start mb-2">
                             <div className="flex flex-col">
@@ -2732,7 +2916,7 @@ const RequestManager: React.FC<RequestManagerProps> = ({
                         {items.map((req: ExamRequest) => (
                           <tr
                             key={req.id}
-                            className="hover:bg-gray-50 transition-colors"
+                            className={`hover:bg-gray-50 transition-colors ${rowHighlight(req, status)}`}
                           >
                             {status === ExamStatus.WAITING_SCHEDULING && !excludeRegularSchools && (
                               <td className="px-6 py-4 align-middle text-sm font-bold text-red-600 text-center">
@@ -4158,6 +4342,22 @@ const RequestManager: React.FC<RequestManagerProps> = ({
             </div>
           </div>
         </div>
+      )}
+
+      {/* Modal de agendamento rápido (somente Administrador) */}
+      {quickScheduleTarget && (
+        <QuickScheduleModal
+          request={quickScheduleTarget}
+          schedules={schedules}
+          allRequests={allGlobalRequests}
+          examLocations={examLocations}
+          cities={cities}
+          examiners={examiners}
+          settings={settings}
+          userName={user.name}
+          onClose={() => setQuickScheduleTarget(null)}
+          onScheduled={() => fetchRequests(true)}
+        />
       )}
     </div>
   );
