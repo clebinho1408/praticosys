@@ -10,7 +10,7 @@ const MS_PER_HOUR = 60 * 60 * 1000;
 const SAO_PAULO_OFFSET = '-03:00';
 
 /** Horário de fechamento automático da banca (dia útil anterior à prova). */
-export const BANCA_CLOSE_TIME = '17:30';
+export const BANCA_CLOSE_TIME = '18:30';
 
 /** Horas após o início da prova em que a banca passa a "Concluída". */
 export const BANCA_CONCLUDE_AFTER_HOURS = 4;
