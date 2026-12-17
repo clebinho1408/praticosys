@@ -906,13 +906,15 @@ router.post("/schedules", async (req, res) => {
       if (!["ADMIN", "SUPERVISOR"].includes((req as any).sessionUser?.role)) {
         return res.status(403).json({ error: "Acesso negado para criar bancas CNH do Brasil." });
       }
-      if (typeof sourceSchoolId !== "string" || !sourceSchoolId) {
-        return res.status(400).json({ error: "Selecione uma autoescola com Perfil CNH do Brasil." });
+      if (typeof sourceSchoolId === "string" && sourceSchoolId) {
+        const school = (await db.select().from(drivingSchools)
+          .where(eq(drivingSchools.id, sourceSchoolId)).limit(1))[0];
+        if (!school?.cnhBrasilProfile) {
+          return res.status(409).json({ error: "A autoescola não possui Perfil CNH do Brasil ativo." });
+        }
       }
-      const school = (await db.select().from(drivingSchools)
-        .where(eq(drivingSchools.id, sourceSchoolId)).limit(1))[0];
-      if (!school?.cnhBrasilProfile) {
-        return res.status(409).json({ error: "A autoescola não possui Perfil CNH do Brasil ativo." });
+      if (!body.locationId || typeof body.locationId !== "string" || !body.locationId.trim()) {
+        return res.status(400).json({ error: "O campo Local Padrão é obrigatório." });
       }
     }
     const cleanDate = body.date.split("T")[0];
@@ -958,6 +960,11 @@ router.put("/schedules", async (req, res) => {
     const current = existing.find(schedule => schedule.id === id);
     if (!current) return res.status(404).json({ error: "Banca não encontrada." });
     const normalized = { ...updates, ...(updates.date ? { date: updates.date.split("T")[0] } : {}) };
+    const effectiveType = normalized.type ?? current.type;
+    const effectiveLocation = normalized.locationId !== undefined ? normalized.locationId : current.locationId;
+    if (effectiveType === "COMMON" && normalized.locationId !== undefined && (!effectiveLocation || !String(effectiveLocation).trim())) {
+      return res.status(400).json({ error: "O campo Local Padrão é obrigatório." });
+    }
     const conflict = cnhBancaConflict({ ...current, ...normalized, id }, existing);
     if (conflict) return res.status(409).json({ error: conflict });
     const item = await db.update(examSchedules).set(normalized).where(eq(examSchedules.id, id)).returning();
@@ -1303,9 +1310,14 @@ router.put("/requests", async (req, res) => {
     const isCurrentlyScheduled = found?.row?.status === "SCHEDULED";
     // Supervisor pode remover candidatos da banca no módulo CNH Brasil
     const isCnhBrasil = (found?.modulo ?? deriveModulo(rawUpdates)) === "CNH_BRASIL";
+    const isUnconfirmedCfcOrder =
+      found?.modulo === "CFC" &&
+      !found?.row?.attendanceConfirmed &&
+      !hasCandidateIdentity(found?.row);
     if (
       (req as any).sessionUser?.role === "SUPERVISOR" &&
       !isCnhBrasil &&
+      !isUnconfirmedCfcOrder &&
       (
         rawUpdates.scheduleId === null ||
         (
@@ -1445,7 +1457,11 @@ router.delete("/requests", async (req, res) => {
       broadcast("requests_updated", { id });
       return res.json({ success: true });
     }
-    if ((req as any).sessionUser?.role === "SUPERVISOR") {
+    const isUnconfirmedCfcOrderDelete =
+      found?.modulo === "CFC" &&
+      !found?.row?.attendanceConfirmed &&
+      !hasCandidateIdentity(found?.row);
+    if ((req as any).sessionUser?.role === "SUPERVISOR" && !isUnconfirmedCfcOrderDelete) {
       return res.status(403).json({ error: "Supervisores não podem excluir candidatos." });
     }
     // Apaga da tabela correta (e das outras como segurança)
@@ -1867,6 +1883,7 @@ router.post("/schedule-slots", async (req, res) => {
       scheduledCategory: body.scheduledCategory, status: body.status || "SCHEDULED",
       attendanceConfirmed: body.attendanceConfirmed ?? false,
       cancellationReason: body.cancellationReason, observation: body.observation,
+      categoryQuantities: body.categoryQuantities ?? null,
       createdAt: new Date(), updatedAt: new Date(),
     }).returning();
     return res.json(item[0]);
@@ -1883,7 +1900,7 @@ router.put("/schedule-slots", async (req, res) => {
     if (!id) return res.status(400).json({ error: "ID required" });
     const allowed = ["schoolId","examType","requestType","intendedCategory","scheduledDate",
       "scheduledTime","examinerId","scheduleId","scheduledCategory","status",
-      "attendanceConfirmed","cancellationReason","observation"];
+      "attendanceConfirmed","cancellationReason","observation","categoryQuantities"];
     const filtered: any = {};
     for (const k of allowed) { if (updates[k] !== undefined) filtered[k] = updates[k]; }
     // Descobre em qual tabela está o slot e atualiza (ORM devolve camelCase)

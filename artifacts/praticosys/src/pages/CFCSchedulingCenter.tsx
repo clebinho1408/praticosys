@@ -62,6 +62,11 @@ import ConfirmedAppointmentModal from '../components/cfc/ConfirmedAppointmentMod
 import ExtraRequestModal from '../components/cfc/ExtraRequestModal';
 import { ExaminerCnhStudentsModal } from '../components/cfc/ExaminerCnhStudentsModal';
 import { confirmedVacancies } from '../lib/cfcConfirmedVacancies';
+import {
+  applyExaminerSlotsToCategoryQuantities,
+  buildRepositionSlotPayload,
+  buildSoftCancelPedidoPatch,
+} from '../lib/cfcSchedulingHelpers';
 import { useIsMobileShell } from '../lib/mobileViewport';
 
 // Global reference to keep track of the WhatsApp window
@@ -168,6 +173,7 @@ const CFCSchedulingCenter: React.FC<CFCSchedulingCenterProps> = ({ user }) => {
   const [isConfirmModalOpen, setIsConfirmModalOpen] = useState(false);
   const [isNotificationModalOpen, setIsNotificationModalOpen] = useState(false);
   const [copiedRequestId, setCopiedRequestId] = useState<string | null>(null);
+  const [copiedDayScale, setCopiedDayScale] = useState<string | null>(null);
   const prevWaitingIdsRef = React.useRef<string[]>([]);
   // Refs para evitar que o polling (fetchData) resete as seleções do modal de geração
   
@@ -1151,11 +1157,30 @@ const CFCSchedulingCenter: React.FC<CFCSchedulingCenterProps> = ({ user }) => {
     });
 
     const text = lines.join('\n');
-    navigator.clipboard.writeText(text).then(() => {
-      alert('Escala copiada para o WhatsApp!');
-    }).catch(() => {
-      alert('Não foi possível copiar. Verifique as permissões do navegador.');
-    });
+    const markCopied = () => {
+      setCopiedDayScale(dayName);
+      setTimeout(() => setCopiedDayScale(prev => (prev === dayName ? null : prev)), 2000);
+    };
+    const fallbackCopy = () => {
+      try {
+        const ta = document.createElement('textarea');
+        ta.value = text;
+        ta.style.position = 'fixed';
+        ta.style.opacity = '0';
+        document.body.appendChild(ta);
+        ta.select();
+        document.execCommand('copy');
+        document.body.removeChild(ta);
+        markCopied();
+      } catch {
+        // Sem popup padrão do navegador
+      }
+    };
+    if (navigator.clipboard?.writeText) {
+      navigator.clipboard.writeText(text).then(markCopied).catch(fallbackCopy);
+    } else {
+      fallbackCopy();
+    }
   };
 
   // Helper: roteia update para a tabela correta (slot ou candidato real)
@@ -1203,19 +1228,27 @@ const CFCSchedulingCenter: React.FC<CFCSchedulingCenterProps> = ({ user }) => {
   const submitSoftCancelPedido = async () => {
     if (!cancelRequest) return;
     try {
-      await updateItem(cancelRequest, {
-        status: ExamStatus.WAITING_SCHEDULING,
-        examinerId: null,
-        scheduledDate: null,
-        scheduledTime: null,
-        attendanceConfirmed: false,
-      });
+      await updateItem(cancelRequest, buildSoftCancelPedidoPatch());
       setIsCancelChoiceModalOpen(false);
       setCancelRequest(null);
       fetchData(true);
     } catch (error) {
       console.error('Error reverting request to queue:', error);
       alert('Erro ao cancelar o pedido.');
+    }
+  };
+
+  // "Cancelar e Excluir o pedido": exclui definitivamente o pedido/vaga sem voltar para a fila nem ir para Canceladas.
+  const submitCancelAndDeletePedido = async () => {
+    if (!cancelRequest) return;
+    try {
+      await deleteItem(cancelRequest);
+      setIsCancelChoiceModalOpen(false);
+      setCancelRequest(null);
+      fetchData(true);
+    } catch (error) {
+      console.error('Error deleting request:', error);
+      alert('Erro ao excluir o pedido.');
     }
   };
 
@@ -1240,26 +1273,23 @@ const CFCSchedulingCenter: React.FC<CFCSchedulingCenterProps> = ({ user }) => {
         observation: cancelReason || ''
       });
 
-      // Criar vaga de reposição na tabela separada exam_schedule_slots (sem dados de candidato)
+      // Criar vaga de reposição na tabela separada exam_schedule_slots (entra na fila Pedidos Provas Extras)
       if (createReposition) {
-        await api.createScheduleSlot({
-          schoolId: cancelRequest.schoolId,
-          examType: cancelRequest.examType,
-          requestType: RequestType.REPOSICAO,
-          intendedCategory: cancelRequest.intendedCategory,
-          status: 'SCHEDULED',
-          observation: `Reposição por cancelamento`
-        });
+        await api.createScheduleSlot(buildRepositionSlotPayload(cancelRequest));
       }
 
-      // Criar vaga extra na tabela separada exam_schedule_slots (sem dados de candidato)
+      // Criar vaga extra na tabela separada exam_schedule_slots (entra na fila Pedidos Provas Extras)
       if (createExtra) {
         await api.createScheduleSlot({
           schoolId: cancelRequest.schoolId,
           examType: cancelRequest.examType,
           requestType: RequestType.EXTRA,
           intendedCategory: cancelRequest.intendedCategory,
-          status: 'SCHEDULED',
+          ...(cancelRequest.categoryQuantities && Object.keys(cancelRequest.categoryQuantities).length > 0
+            ? { categoryQuantities: cancelRequest.categoryQuantities }
+            : {}),
+          status: ExamStatus.WAITING_SCHEDULING,
+          attendanceConfirmed: false,
           observation: `Vaga extra gerada`
         });
       }
@@ -1676,7 +1706,7 @@ const CFCSchedulingCenter: React.FC<CFCSchedulingCenterProps> = ({ user }) => {
       message: user.role === UserRole.SCHOOL ? 'Tem certeza que deseja excluir permanentemente este pedido?' : 'Tem certeza que deseja excluir permanentemente este agendamento?',
       type: 'red',
       onConfirm: async () => {
-        await api.deleteRequest(req.id);
+        await deleteItem(req);
         setIsConfirmModalOpen(false);
         fetchData(true);
       }
@@ -2813,14 +2843,20 @@ const CFCSchedulingCenter: React.FC<CFCSchedulingCenterProps> = ({ user }) => {
                     </button>
                     {user.role !== UserRole.SCHOOL && !isConsultant && groupedByDayOfWeek[dayName].length > 0 && (
                       <button 
+                        type="button"
                         onClick={(e) => {
                           e.stopPropagation();
                           copyDayScheduleToWhatsApp(dayName, groupedByDayOfWeek[dayName]);
                         }}
-                        className="ml-2 p-1.5 text-emerald-600 hover:bg-emerald-50 rounded-md transition-colors"
-                        title="Copiar Escala para WhatsApp"
+                        className={`ml-2 p-1.5 rounded-md transition-colors ${
+                          copiedDayScale === dayName
+                            ? 'bg-emerald-600 text-white'
+                            : 'text-emerald-600 hover:bg-emerald-50'
+                        }`}
+                        title={copiedDayScale === dayName ? 'Escala copiada!' : 'Copiar Escala para WhatsApp'}
+                        aria-label={`Copiar escala de ${dayName}`}
                       >
-                        <Copy className="h-4 w-4" />
+                        {copiedDayScale === dayName ? <CheckCircle className="h-4 w-4" /> : <Copy className="h-4 w-4" />}
                       </button>
                     )}
                   </div>
@@ -3800,7 +3836,24 @@ const CFCSchedulingCenter: React.FC<CFCSchedulingCenterProps> = ({ user }) => {
                       <select 
                         className="w-full border border-slate-200 rounded-lg p-2.5 text-sm bg-slate-50 focus:ring-2 focus:ring-blue-500 outline-none transition-all"
                         value={selectedRequest.examinerId || ''}
-                        onChange={e => setSelectedRequest({...selectedRequest, examinerId: e.target.value})}
+                        onChange={e => {
+                          const nextExaminerId = e.target.value;
+                          const chosenEx = examiners.find(ex => ex.id === nextExaminerId);
+                          setSelectedRequest({
+                            ...selectedRequest,
+                            examinerId: nextExaminerId,
+                            ...(!isFromDoneCard && chosenEx
+                              ? {
+                                  categoryQuantities: applyExaminerSlotsToCategoryQuantities(
+                                    selectedRequest.intendedCategory,
+                                    chosenEx,
+                                    systemSettings,
+                                    selectedRequest.categoryQuantities,
+                                  ),
+                                }
+                              : {}),
+                          });
+                        }}
                       >
                         <option value="">Selecione o examinador</option>
                         {examiners
@@ -4159,6 +4212,18 @@ const CFCSchedulingCenter: React.FC<CFCSchedulingCenterProps> = ({ user }) => {
                 </span>
                 <span className="block text-xs text-slate-500 mt-0.5">
                   Cancela definitivamente e move para "Provas Canceladas". Será pedido o motivo do cancelamento.
+                </span>
+              </button>
+
+              <button
+                onClick={submitCancelAndDeletePedido}
+                className="w-full text-left p-4 border border-red-200 bg-red-50/40 rounded-lg hover:bg-red-100/70 transition-colors group"
+              >
+                <span className="block text-sm font-bold text-red-700 group-hover:text-red-800 transition-colors">
+                  Cancelar e Excluir o pedido
+                </span>
+                <span className="block text-xs text-red-600/80 mt-0.5">
+                  Exclui definitivamente o pedido, sem retornar para a fila e sem registrar em "Provas Canceladas".
                 </span>
               </button>
             </div>

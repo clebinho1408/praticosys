@@ -224,9 +224,14 @@ export const onRequest: PagesFunction<{ DATABASE_URL: string }> = async ({ reque
       const isCurrentlyScheduled = found?.row?.status === 'SCHEDULED';
       // Supervisor pode remover candidatos da banca no módulo CNH Brasil
       const isCnhBrasil = (found?.modulo ?? deriveModulo(rawUpdates)) === 'CNH_BRASIL';
+      const isUnconfirmedCfcOrder =
+        found?.modulo === 'CFC' &&
+        !found?.row?.attendanceConfirmed &&
+        !hasCandidateIdentity(found?.row);
       if (
         (data as any)?.sessionUserRole === 'SUPERVISOR' &&
         !isCnhBrasil &&
+        !isUnconfirmedCfcOrder &&
         (
           rawUpdates.scheduleId === null ||
           (
@@ -346,7 +351,11 @@ export const onRequest: PagesFunction<{ DATABASE_URL: string }> = async ({ reque
         if (!affected.length) return error('O agendamento mudou. Atualize a lista.', 409);
         return json({ success: true });
       }
-      if ((data as any)?.sessionUserRole === 'SUPERVISOR') {
+      const isUnconfirmedCfcOrderDelete =
+        found?.modulo === 'CFC' &&
+        !found?.row?.attendanceConfirmed &&
+        !hasCandidateIdentity(found?.row);
+      if ((data as any)?.sessionUserRole === 'SUPERVISOR' && !isUnconfirmedCfcOrderDelete) {
         return error('Supervisores não podem excluir candidatos.', 403);
       }
       // Busca antes de excluir para poder registrar no log

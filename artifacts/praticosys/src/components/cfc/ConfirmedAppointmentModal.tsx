@@ -3,6 +3,7 @@ import { Loader2, Save, Trash2, X } from 'lucide-react';
 import { api } from '../../services/api';
 import { ExamRequest, Examiner, SystemSettings, BlockedDate, UserRole, RequestType } from '../../types';
 import { isDateBlocked, isDateInPast } from '../../lib/dateBlocking';
+import { applyExaminerSlotsToFormStrings } from '../../lib/cfcSchedulingHelpers';
 import DatePicker from '../DatePicker';
 
 type Appointment = ExamRequest & { _isSlot?: boolean };
@@ -179,7 +180,14 @@ export default function ConfirmedAppointmentModal(props: Props) {
                   </label>
                 </div>
                 <label className="block text-sm font-bold">Examinador
-                  <select required value={examinerId} onChange={e => setExaminerId(e.target.value)}
+                  <select required value={examinerId} onChange={e => {
+                    const nextExaminerId = e.target.value;
+                    setExaminerId(nextExaminerId);
+                    const chosenEx = examiners.find(ex => ex.id === nextExaminerId);
+                    if (chosenEx) {
+                      setQuantities(prev => applyExaminerSlotsToFormStrings(chosenEx, settings, prev));
+                    }
+                  }}
                     className="block w-full border rounded-lg p-2.5 mt-1 font-normal">
                     <option value="">Selecione o examinador</option>
                     {examiners.map(ex => <option key={ex.id} value={ex.id}>{ex.name}</option>)}

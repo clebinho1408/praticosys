@@ -406,14 +406,28 @@ export async function accessPolicy(db: any, schema: any, user: any) {
           }
         }
       } else if (user.role === 'SCHOOL') {
+        const isUnconfirmedCfcSlotOrRequest =
+          recordModule(current, route) === 'CFC' &&
+          current?.status === 'SCHEDULED' &&
+          !current?.attendanceConfirmed;
         if (method === 'POST') {
           if (next.status !== 'WAITING_SCHEDULING' || next.attendanceConfirmed || next.scheduleId || next.examinerId) throw new AccessDenied();
         } else if (method === 'DELETE') {
-          if (current.status !== 'WAITING_SCHEDULING') throw new AccessDenied();
+          if (current.status !== 'WAITING_SCHEDULING' && !isUnconfirmedCfcSlotOrRequest) throw new AccessDenied();
         } else {
-          if (Object.keys(body).some(k => !['id', 'attendanceConfirmed', 'status', 'cancellationReason', 'observation', 'updatedAt'].includes(k))) throw new AccessDenied();
-          if (body.attendanceConfirmed === true && current.status !== 'SCHEDULED') throw new AccessDenied();
-          if (body.status && body.status !== current.status && body.status !== 'CANCELLED') throw new AccessDenied();
+          const isSoftCancelToQueue =
+            isUnconfirmedCfcSlotOrRequest &&
+            body.status === 'WAITING_SCHEDULING' &&
+            body.attendanceConfirmed === false &&
+            (body.examinerId === null || body.examinerId === undefined) &&
+            (body.scheduledDate === null || body.scheduledDate === undefined) &&
+            (body.scheduledTime === null || body.scheduledTime === undefined) &&
+            (body.scheduleId === null || body.scheduleId === undefined);
+          if (!isSoftCancelToQueue) {
+            if (Object.keys(body).some(k => !['id', 'attendanceConfirmed', 'status', 'cancellationReason', 'observation', 'updatedAt'].includes(k))) throw new AccessDenied();
+            if (body.attendanceConfirmed === true && current.status !== 'SCHEDULED') throw new AccessDenied();
+            if (body.status && body.status !== current.status && body.status !== 'CANCELLED') throw new AccessDenied();
+          }
         }
       } else if (user.role === 'INSTRUCTOR') {
         if (route !== 'requests' || recordModule(next) !== 'CNH_BRASIL' || method === 'DELETE') throw new AccessDenied();

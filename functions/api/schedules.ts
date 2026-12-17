@@ -83,13 +83,15 @@ export const onRequest: PagesFunction<{ DATABASE_URL: string }> = async ({ reque
         if (!['ADMIN', 'SUPERVISOR'].includes((data as any)?.sessionUserRole)) {
           return error('Acesso negado para criar bancas CNH do Brasil.', 403);
         }
-        if (typeof sourceSchoolId !== 'string' || !sourceSchoolId) {
-          return error('Selecione uma autoescola com Perfil CNH do Brasil.', 400);
+        if (typeof sourceSchoolId === 'string' && sourceSchoolId) {
+          const school = (await db.select().from(drivingSchools)
+            .where(eq(drivingSchools.id, sourceSchoolId)).limit(1))[0];
+          if (!school?.cnhBrasilProfile) {
+            return error('A autoescola não possui Perfil CNH do Brasil ativo.', 409);
+          }
         }
-        const school = (await db.select().from(drivingSchools)
-          .where(eq(drivingSchools.id, sourceSchoolId)).limit(1))[0];
-        if (!school?.cnhBrasilProfile) {
-          return error('A autoescola não possui Perfil CNH do Brasil ativo.', 409);
+        if (!body.locationId || typeof body.locationId !== 'string' || !body.locationId.trim()) {
+          return error('O campo Local Padrão é obrigatório.', 400);
         }
       }
       const cleanDate = body.date.split('T')[0];
@@ -178,6 +180,11 @@ export const onRequest: PagesFunction<{ DATABASE_URL: string }> = async ({ reque
       const existing = await db.select().from(examSchedules);
       const original = existing.find(schedule => schedule.id === id);
       if (!original) return error('Banca não encontrada.', 404);
+      const effectiveType = filtered.type ?? original.type;
+      const effectiveLocation = filtered.locationId !== undefined ? filtered.locationId : original.locationId;
+      if (effectiveType === 'COMMON' && filtered.locationId !== undefined && (!effectiveLocation || !String(effectiveLocation).trim())) {
+        return error('O campo Local Padrão é obrigatório.', 400);
+      }
       const conflict = cnhBancaConflict({ ...original, ...filtered, id }, existing);
       if (conflict) return error(conflict, 409);
       const updated = await db.update(examSchedules).set(filtered).where(eq(examSchedules.id, id)).returning();

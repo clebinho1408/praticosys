@@ -225,6 +225,7 @@ export const onRequest: PagesFunction<{ DATABASE_URL: string }> = async ({ reque
           attendanceConfirmed: body.attendanceConfirmed ?? false,
           cancellationReason: body.cancellationReason,
           observation: body.observation,
+          categoryQuantities: body.categoryQuantities ?? null,
           createdAt: new Date(),
           updatedAt: new Date(),
         }).returning(),
@@ -238,7 +239,7 @@ export const onRequest: PagesFunction<{ DATABASE_URL: string }> = async ({ reque
       const { id, createdAt, ...updates } = body;
       const allowed = ['schoolId','examType','requestType','intendedCategory',
         'scheduledDate','scheduledTime','examinerId','scheduleId','scheduledCategory',
-        'status','attendanceConfirmed','cancellationReason','observation'];
+        'status','attendanceConfirmed','cancellationReason','observation','categoryQuantities'];
       const filtered: any = {};
       for (const k of allowed) if (updates[k] !== undefined) filtered[k] = updates[k];
 
