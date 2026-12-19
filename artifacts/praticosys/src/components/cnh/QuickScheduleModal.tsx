@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import { AlertTriangle, Calendar, Check, Copy, Loader2, MapPin, Search, X } from 'lucide-react';
+import { AlertTriangle, Calendar, Check, Copy, Loader2, MapPin, Printer, Search, X } from 'lucide-react';
 import { api } from '../../services/api';
 import { City, Examiner, ExamLocation, ExamRequest, ExamSchedule, ExamType, SystemSettings } from '../../types';
 import { buildCnhReceiptText } from '../../lib/schedulingMessages';
@@ -13,6 +13,7 @@ interface Props {
   examiners: Examiner[];
   settings: SystemSettings | null;
   userName: string;
+  userRole?: string;
   onClose: () => void;
   onScheduled: () => void;
 }
@@ -51,6 +52,7 @@ export default function QuickScheduleModal({
   examiners,
   settings,
   userName,
+  userRole,
   onClose,
   onScheduled,
 }: Props) {
@@ -209,6 +211,32 @@ export default function QuickScheduleModal({
     }
   };
 
+  const handlePrintReceipt = () => {
+    if (!result) return;
+    const printWindow = window.open('', '_blank');
+    if (printWindow) {
+      printWindow.document.write(`
+        <html>
+          <head>
+            <title>Comprovante de Agendamento - CNH do Brasil</title>
+            <style>
+              body { font-family: Arial, sans-serif; padding: 24px; color: #111; line-height: 1.5; }
+              h2 { font-size: 18px; margin-bottom: 12px; border-bottom: 2px solid #333; padding-bottom: 8px; }
+              pre { white-space: pre-wrap; font-family: inherit; font-size: 14px; background: #f9f9f9; padding: 16px; border: 1px solid #ddd; border-radius: 8px; }
+            </style>
+          </head>
+          <body>
+            <h2>Comprovante de Agendamento</h2>
+            <pre>${result.receipt.replace(/[>*_]/g, '')}</pre>
+            <script>window.onload = function() { window.print(); window.close(); }</script>
+          </body>
+        </html>
+      `);
+      printWindow.document.close();
+      printWindow.focus();
+    }
+  };
+
   const candidateName = (request.socialName || request.studentName || '').toUpperCase();
 
   return (
@@ -250,22 +278,31 @@ export default function QuickScheduleModal({
                 {result.category}.
               </p>
             </div>
-            <button
-              onClick={handleCopyReceipt}
-              className={`w-full max-w-sm flex items-center justify-center gap-2 px-4 py-3 rounded-xl font-bold text-white shadow-sm transition-colors ${
-                copied ? 'bg-green-600' : 'bg-blue-600 hover:bg-blue-700'
-              }`}
-            >
-              {copied ? (
-                <>
-                  <Check className="h-5 w-5" /> Comprovante copiado!
-                </>
-              ) : (
-                <>
-                  <Copy className="h-5 w-5" /> Copiar comprovante de agendamento
-                </>
-              )}
-            </button>
+            {userRole === 'OPERATOR' ? (
+              <button
+                onClick={handlePrintReceipt}
+                className="w-full max-w-sm flex items-center justify-center gap-2 px-4 py-3 rounded-xl font-bold text-white shadow-sm bg-blue-600 hover:bg-blue-700 transition-colors"
+              >
+                <Printer className="h-5 w-5" /> Imprimir comprovante de agendamento
+              </button>
+            ) : (
+              <button
+                onClick={handleCopyReceipt}
+                className={`w-full max-w-sm flex items-center justify-center gap-2 px-4 py-3 rounded-xl font-bold text-white shadow-sm transition-colors ${
+                  copied ? 'bg-green-600' : 'bg-blue-600 hover:bg-blue-700'
+                }`}
+              >
+                {copied ? (
+                  <>
+                    <Check className="h-5 w-5" /> Comprovante copiado!
+                  </>
+                ) : (
+                  <>
+                    <Copy className="h-5 w-5" /> Copiar comprovante de agendamento
+                  </>
+                )}
+              </button>
+            )}
             <button onClick={onClose} className="text-sm font-semibold text-gray-500 hover:text-gray-700">
               Fechar
             </button>

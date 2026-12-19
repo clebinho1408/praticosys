@@ -27,7 +27,6 @@ import {
   SystemSettings,
 } from "../types";
 import { NotificationModal } from "../components/NotificationModal";
-import AccreditedVehiclesDialog from "../components/AccreditedVehiclesDialog";
 import QuickScheduleModal from "../components/cnh/QuickScheduleModal";
 import { buildAvailableDatesText } from "../lib/schedulingMessages";
 import type { DatesCategoryFilter } from "../lib/schedulingMessages";
@@ -1025,9 +1024,9 @@ const RequestManager: React.FC<RequestManagerProps> = ({
               </button>
             )}
             {(req.status === ExamStatus.WAITING_SCHEDULING || req.status === ExamStatus.SCHEDULED) && isAdminOpSup && (
-              (user.role === UserRole.SUPERVISOR || user.role === UserRole.ADMIN) ? (
+              (user.role === UserRole.SUPERVISOR || user.role === UserRole.ADMIN || user.role === UserRole.OPERATOR) ? (
                 <>
-                  {req.status === ExamStatus.WAITING_SCHEDULING && user.role === UserRole.ADMIN && (
+                  {req.status === ExamStatus.WAITING_SCHEDULING && (user.role === UserRole.ADMIN || user.role === UserRole.SUPERVISOR || user.role === UserRole.OPERATOR) && (
                     <button
                       onClick={() => setQuickScheduleTarget(req)}
                       className="px-2.5 py-1.5 bg-blue-600 text-white rounded text-xs font-bold flex items-center gap-1 hover:bg-blue-700 transition-colors whitespace-nowrap"
@@ -4344,7 +4343,7 @@ const RequestManager: React.FC<RequestManagerProps> = ({
         </div>
       )}
 
-      {/* Modal de agendamento rápido (somente Administrador) */}
+      {/* Modal de agendamento rápido */}
       {quickScheduleTarget && (
         <QuickScheduleModal
           request={quickScheduleTarget}
@@ -4355,6 +4354,7 @@ const RequestManager: React.FC<RequestManagerProps> = ({
           examiners={examiners}
           settings={settings}
           userName={user.name}
+          userRole={user.role}
           onClose={() => setQuickScheduleTarget(null)}
           onScheduled={() => fetchRequests(true)}
         />
