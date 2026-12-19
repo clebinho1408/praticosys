@@ -3,6 +3,7 @@ import { AlertTriangle, Calendar, Check, Copy, Loader2, MapPin, Printer, Search,
 import { api } from '../../services/api';
 import { City, Examiner, ExamLocation, ExamRequest, ExamSchedule, ExamType, SystemSettings } from '../../types';
 import { buildCnhReceiptText } from '../../lib/schedulingMessages';
+import { openComprovantePrintWindow } from './ComprovanteDocument';
 
 interface Props {
   request: ExamRequest;
@@ -213,33 +214,41 @@ export default function QuickScheduleModal({
 
   const handlePrintReceipt = () => {
     if (!result) return;
-    const printWindow = window.open('', '_blank');
-    if (printWindow) {
-      printWindow.document.write(`
-        <html>
-          <head>
-            <title>Comprovante de Agendamento - CNH do Brasil</title>
-            <style>
-              body { font-family: Arial, sans-serif; padding: 24px; color: #111; line-height: 1.5; }
-              h2 { font-size: 18px; margin-bottom: 12px; border-bottom: 2px solid #333; padding-bottom: 8px; }
-              pre { white-space: pre-wrap; font-family: inherit; font-size: 14px; background: #f9f9f9; padding: 16px; border: 1px solid #ddd; border-radius: 8px; }
-            </style>
-          </head>
-          <body>
-            <h2>Comprovante de Agendamento</h2>
-            <pre>${result.receipt.replace(/[>*_]/g, '')}</pre>
-            <script>window.onload = function() { window.print(); window.close(); }</script>
-          </body>
-        </html>
-      `);
-      printWindow.document.close();
-      printWindow.focus();
+    setError(null);
+    const ok = openComprovantePrintWindow({
+      request: {
+        ...request,
+        scheduledCategory: result.category,
+        scheduledDate: result.schedule.date,
+        scheduledTime: result.schedule.time,
+        scheduleId: result.schedule.id,
+      },
+      schedule: result.schedule,
+      type: result.schedule.type,
+      examLocations,
+      cities,
+      settings,
+      userName,
+    });
+    if (!ok) {
+      setError('Habilite pop-ups no navegador para imprimir o comprovante.');
+      return;
     }
+    try {
+      const raw = localStorage.getItem('praticosys_printed_comprovante');
+      const next = new Set<string>(raw ? JSON.parse(raw) : []);
+      next.add(request.id);
+      localStorage.setItem('praticosys_printed_comprovante', JSON.stringify([...next]));
+    } catch {}
+    api.updateRequest(request.id, { rowColor: 'blue' } as any)
+      .then(() => onScheduled())
+      .catch(() => {});
   };
 
   const candidateName = (request.socialName || request.studentName || '').toUpperCase();
 
   return (
+    <>
     <div className="fixed inset-0 bg-black/60 z-[80] flex items-center justify-center p-4" onClick={onClose}>
       <div
         className="relative bg-white rounded-2xl shadow-2xl w-full max-w-2xl max-h-[92vh] flex flex-col overflow-hidden"
@@ -302,6 +311,11 @@ export default function QuickScheduleModal({
                   </>
                 )}
               </button>
+            )}
+            {error && (
+              <div className="w-full max-w-sm p-2.5 rounded-lg bg-red-50 border border-red-200 text-red-700 text-xs font-medium">
+                {error}
+              </div>
             )}
             <button onClick={onClose} className="text-sm font-semibold text-gray-500 hover:text-gray-700">
               Fechar
@@ -418,92 +432,94 @@ export default function QuickScheduleModal({
           </div>
         )}
 
-        {/* ── Confirmação antes de agendar ───────────────────────────────── */}
-        {confirmTarget && (
-          <div
-            className="absolute inset-0 bg-black/50 z-[90] flex items-center justify-center p-4"
-            onClick={(e) => {
-              e.stopPropagation();
-              setConfirmTarget(null);
-            }}
-          >
-            <div
-              className="bg-white rounded-2xl shadow-2xl w-full max-w-md overflow-hidden"
-              onClick={(e) => e.stopPropagation()}
-            >
-              <div className="bg-amber-50 border-b border-amber-200 px-5 py-3 flex items-center justify-between">
-                <h4 className="text-sm font-bold text-amber-800 flex items-center gap-2">
-                  <AlertTriangle className="h-4 w-4" /> Confirmar agendamento
-                </h4>
-                <button
-                  onClick={() => setConfirmTarget(null)}
-                  className="text-amber-700 hover:text-amber-900"
-                  title="Fechar"
-                >
-                  <X className="h-4 w-4" />
-                </button>
-              </div>
-
-              <div className="p-5 space-y-4 text-sm">
-                <div>
-                  <div className="text-[10px] font-bold text-gray-400 uppercase tracking-wider mb-1">Candidato</div>
-                  <div className="font-bold text-gray-900 uppercase">{candidateName || '-'}</div>
-                  <div className="text-gray-600">CPF: {request.cpf || '-'}</div>
-                  <div className="text-gray-600">Categoria: {category}</div>
-                  {request.instructor && <div className="text-gray-600">Instrutor: {request.instructor}</div>}
-                  {request.vehiclePlate && <div className="text-gray-600">Placa: {request.vehiclePlate}</div>}
-                </div>
-
-                <div className="border-t pt-3">
-                  <div className="text-[10px] font-bold text-gray-400 uppercase tracking-wider mb-1">Banca</div>
-                  <div className="font-bold text-gray-900">
-                    {formatDate(confirmTarget.date)} às {confirmTarget.time}
-                    {confirmTarget.code && <span className="text-gray-400 font-mono text-xs ml-2">#{confirmTarget.code}</span>}
-                  </div>
-                  <div className="text-gray-600">{weekdayOf(confirmTarget.date)}</div>
-                  {examinerNamesOf(confirmTarget) && (
-                    <div className="text-gray-600">Examinador: {examinerNamesOf(confirmTarget)}</div>
-                  )}
-                  <div className="text-gray-600">{cityOf(confirmTarget) || 'Cidade não informada'}</div>
-                  <div className="text-gray-500 text-xs mt-1">
-                    {vacancyOf(confirmTarget, category)} vaga(s) restante(s) nesta categoria
-                  </div>
-                </div>
-
-                {error && (
-                  <div className="p-2.5 rounded-lg bg-red-50 border border-red-200 text-red-700 text-xs font-medium">
-                    {error}
-                  </div>
-                )}
-
-                <div className="flex gap-3 pt-1">
-                  <button
-                    onClick={() => setConfirmTarget(null)}
-                    className="flex-1 py-2.5 px-4 border border-gray-300 text-gray-700 font-bold rounded-lg hover:bg-gray-50 transition-colors"
-                  >
-                    Cancelar
-                  </button>
-                  <button
-                    onClick={() => void handleAssign(confirmTarget)}
-                    disabled={savingId !== null}
-                    className="flex-1 py-2.5 px-4 bg-blue-600 text-white font-bold rounded-lg hover:bg-blue-700 transition-colors flex items-center justify-center gap-2"
-                  >
-                    {savingId === confirmTarget.id ? (
-                      <>
-                        <Loader2 className="h-4 w-4 animate-spin" /> Agendando...
-                      </>
-                    ) : (
-                      <>
-                        <Check className="h-4 w-4" /> Confirmar
-                      </>
-                    )}
-                  </button>
-                </div>
-              </div>
-            </div>
-          </div>
-        )}
       </div>
     </div>
+
+    {/* ── Confirmação antes de agendar (fixed fora do container para não cortar) ── */}
+    {confirmTarget && (
+      <div
+        className="fixed inset-0 bg-black/50 z-[90] flex items-center justify-center p-4"
+        onClick={(e) => {
+          e.stopPropagation();
+          setConfirmTarget(null);
+        }}
+      >
+        <div
+          className="bg-white rounded-2xl shadow-2xl w-full max-w-md max-h-[90vh] flex flex-col overflow-hidden"
+          onClick={(e) => e.stopPropagation()}
+        >
+          <div className="bg-amber-50 border-b border-amber-200 px-5 py-3 flex items-center justify-between shrink-0">
+            <h4 className="text-sm font-bold text-amber-800 flex items-center gap-2">
+              <AlertTriangle className="h-4 w-4" /> Confirmar agendamento
+            </h4>
+            <button
+              onClick={() => setConfirmTarget(null)}
+              className="text-amber-700 hover:text-amber-900"
+              title="Fechar"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </div>
+
+          <div className="p-5 space-y-4 text-sm overflow-y-auto">
+            <div>
+              <div className="text-[10px] font-bold text-gray-400 uppercase tracking-wider mb-1">Candidato</div>
+              <div className="font-bold text-gray-900 uppercase">{candidateName || '-'}</div>
+              <div className="text-gray-600">CPF: {request.cpf || '-'}</div>
+              <div className="text-gray-600">Categoria: {category}</div>
+              {request.instructor && <div className="text-gray-600">Instrutor: {request.instructor}</div>}
+              {request.vehiclePlate && <div className="text-gray-600">Placa: {request.vehiclePlate}</div>}
+            </div>
+
+            <div className="border-t pt-3">
+              <div className="text-[10px] font-bold text-gray-400 uppercase tracking-wider mb-1">Banca</div>
+              <div className="font-bold text-gray-900">
+                {formatDate(confirmTarget.date)} às {confirmTarget.time}
+                {confirmTarget.code && <span className="text-gray-400 font-mono text-xs ml-2">#{confirmTarget.code}</span>}
+              </div>
+              <div className="text-gray-600">{weekdayOf(confirmTarget.date)}</div>
+              {examinerNamesOf(confirmTarget) && (
+                <div className="text-gray-600">Examinador: {examinerNamesOf(confirmTarget)}</div>
+              )}
+              <div className="text-gray-600">{cityOf(confirmTarget) || 'Cidade não informada'}</div>
+              <div className="text-gray-500 text-xs mt-1">
+                {vacancyOf(confirmTarget, category)} vaga(s) restante(s) nesta categoria
+              </div>
+            </div>
+
+            {error && (
+              <div className="p-2.5 rounded-lg bg-red-50 border border-red-200 text-red-700 text-xs font-medium">
+                {error}
+              </div>
+            )}
+          </div>
+
+          <div className="flex gap-3 px-5 pb-5 pt-2 shrink-0 border-t border-gray-100 bg-white">
+            <button
+              onClick={() => setConfirmTarget(null)}
+              className="flex-1 py-2.5 px-4 border border-gray-300 text-gray-700 font-bold rounded-lg hover:bg-gray-50 transition-colors"
+            >
+              Cancelar
+            </button>
+            <button
+              onClick={() => void handleAssign(confirmTarget)}
+              disabled={savingId !== null}
+              className="flex-1 py-2.5 px-4 bg-blue-600 text-white font-bold rounded-lg hover:bg-blue-700 transition-colors flex items-center justify-center gap-2"
+            >
+              {savingId === confirmTarget.id ? (
+                <>
+                  <Loader2 className="h-4 w-4 animate-spin" /> Agendando...
+                </>
+              ) : (
+                <>
+                  <Check className="h-4 w-4" /> Confirmar
+                </>
+              )}
+            </button>
+          </div>
+        </div>
+      </div>
+    )}
+    </>
   );
 }

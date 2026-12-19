@@ -12,7 +12,8 @@ import {
 import { ExamRequest, ExamSchedule, ExamLocation, ExamType, Examiner, ExamStatus, SystemSettings, User, UserRole, BlockedDate, RequestSource, City, Instructor } from '../types';
 import { isDateBlocked, isDateInPast } from '../lib/dateBlocking';
 import { validateCnhScheduleLocation } from '../lib/cfcSchedulingHelpers';
-import { escapeHtml, serializeSafePrintHtml } from '../utils/htmlEscape';
+import { escapeHtml } from '../utils/htmlEscape';
+import { ComprovanteModal } from '../components/cnh/ComprovanteDocument';
 import { 
   Calendar, 
   Clock, 
@@ -2414,206 +2415,18 @@ th{background-color:#e0e0e0;font-weight:bold;text-align:left;font-size:11px;}
       )}
 
       {/* ════════════ MODAL COMPROVANTE DE AGENDAMENTO ════════════ */}
-      {comprovanteReq && selectedSchedule && (() => {
-        const req = comprovanteReq;
-        const sched = selectedSchedule;
-
-        // Format full date for the document body (e.g. "08/05/2026")
-        const fullDate = (() => {
-          const raw = sched.date.split('T')[0];
-          const [y, m, d] = raw.split('-');
-          return `${d}/${m}/${y}`;
-        })();
-
-        // Fixed city for signature line
-        const agencyCity = 'BALNEÁRIO CAMBORIÚ';
-
-        // Exam location: prefer banca's locationId, fall back to system defaults
-        const schedLocation = sched.locationId ? examLocations.find(l => l.id === sched.locationId) : null;
-        const schedLocationCity = schedLocation ? cities.find(c => c.id === schedLocation.cityId) : null;
-        const examAddress = schedLocation?.address || settings?.defaultExamAddress || '';
-        const examMapsUrl = schedLocation?.mapsUrl || settings?.defaultExamAddressLink || '';
-
-        // Candidate info
-        const candidateName = (req.socialName || req.studentName || '').trim().toUpperCase();
-        const candidateCpf = req.cpf || '';
-        const category = req.scheduledCategory || req.intendedCategory || '-';
-
-        // CNH Restrictions
-        const restrictionText = (() => {
-          if (!req.cnhRestriction) return '';
-          const codes = req.cnhRestriction.split(',').map((c: string) => c.trim()).filter(Boolean);
-          if (codes.length === 0) return '';
-          const found = codes.map((code: string) => {
-            const desc = settings?.restrictions?.find(r => r.code === code)?.description;
-            return desc ? `${code} - ${desc}` : code;
-          });
-          return found.join(', ');
-        })();
-
-        // Localidade para assinatura (penultima linha): extrai cidade do agencyName
-        // Full today date in full Brazilian format
-        const today = new Date();
-        const months = ['Janeiro','Fevereiro','Março','Abril','Maio','Junho','Julho','Agosto','Setembro','Outubro','Novembro','Dezembro'];
-        const dayNum = today.getDate();
-        const monthName = months[today.getMonth()];
-        const yearNum = today.getFullYear();
-        const todayFormatted = `${dayNum} de ${monthName} de ${yearNum}`;
-
-        return (
-          <div className="fixed inset-0 bg-black/60 z-[100] flex items-center justify-center p-4 animate-fadeIn">
-            <div className="bg-white rounded-2xl shadow-2xl w-full max-w-2xl overflow-hidden">
-              {/* Modal Header */}
-              <div className="flex items-center justify-between px-6 py-4 border-b bg-blue-50">
-                <h3 className="text-lg font-bold text-blue-800 flex items-center gap-2">
-                  <FileText className="h-5 w-5" /> Comprovante de Agendamento
-                </h3>
-                <div className="flex items-center gap-2">
-                  <button
-                    onClick={() => {
-                      const el = document.getElementById('comprovante-print-area');
-                      if (!el) return;
-                      const pri = window.open('', '_blank', 'width=800,height=900');
-                      if (!pri) { alert('Habilite pop-ups para imprimir.'); return; }
-                      const safeBodyHtml = serializeSafePrintHtml(el);
-                      const safeFooterUser = escapeHtml(user.name);
-                      const printedAt = escapeHtml(new Date().toLocaleString('pt-BR', { day:'2-digit', month:'2-digit', year:'numeric', hour:'2-digit', minute:'2-digit' }));
-                      pri.document.open();
-                      pri.document.write(`
-                        <!DOCTYPE html><html><head>
-                        <meta charset="utf-8" />
-                        <title>Comprovante</title>
-                        <style>
-                          @page { margin: 18mm 15mm; }
-                          body { font-family: Arial, sans-serif; font-size: 11pt; color: #000; margin: 0; }
-                          h1 { font-size: 13pt; text-align: center; text-transform: uppercase; margin: 10px 0 4px; }
-                          h2 { font-size: 11pt; text-align: center; text-transform: uppercase; margin: 2px 0 8px; letter-spacing: 1px; }
-                          .header { display: flex; align-items: center; gap: 14px; padding-bottom: 0; margin-bottom: 20px; }
-                          .header-agency { font-size: 10pt; font-weight: bold; text-transform: uppercase; margin: 0; }
-                          .body-text { font-size: 11pt; line-height: 1.8; margin: 0 0 10px; }
-                          .field { font-size: 11pt; margin: 4px 0; line-height: 1.7; }
-                          .field strong { font-weight: bold; }
-                          .notice { margin-top: 18px; font-size: 10pt; font-style: italic; line-height: 1.6; }
-                          .signature { margin-top: 48px; text-align: center; }
-                          .signature .line { border-top: 1.5px solid #000; width: 280px; margin: 0 auto 4px; }
-                          .signature p { font-size: 11pt; font-weight: bold; text-transform: uppercase; margin: 0; }
-                          .location { margin-top: 32px; font-size: 11pt; }
-                          .logo { height: 64px; width: auto; flex-shrink: 0; }
-                          .header-text { text-align: left; }
-                          body { padding-bottom: 20mm; }
-                          .print-footer { position: fixed; bottom: 0; left: 0; width: 100%; background: #fff; border-top: 1.5px solid #000; padding: 4px 15mm; display: flex; justify-content: space-between; align-items: center; font-size: 7.5pt; font-weight: bold; color: #000; box-sizing: border-box; gap: 8px; }
-                          .print-footer .footer-left { text-align: left; flex: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-                          .print-footer .footer-right { text-align: right; flex-shrink: 0; white-space: nowrap; }
-                        </style>
-                        </head><body>${safeBodyHtml}<div class="print-footer"><span class="footer-left">SISTEMA DE GESTÃO DE EXAME PRÁTICO - PRÁTICOSYS</span><span class="footer-right">IMPRESSÃO: ${safeFooterUser} - ${printedAt}</span></div></body></html>
-                      `);
-                      pri.document.close();
-                      pri.focus();
-                      setTimeout(() => { pri.print(); pri.close(); }, 350);
-                    }}
-                    className="flex items-center gap-2 px-4 py-2 bg-blue-600 text-white rounded-lg font-bold text-sm hover:bg-blue-700 transition-colors"
-                  >
-                    <Printer className="h-4 w-4" /> Imprimir
-                  </button>
-                  <button
-                    onClick={() => setComprovanteReq(null)}
-                    className="p-1.5 text-gray-400 hover:text-gray-700 rounded-md transition-colors"
-                  >
-                    <X className="h-5 w-5" />
-                  </button>
-                </div>
-              </div>
-
-              {/* Scrollable preview */}
-              <div className="overflow-y-auto max-h-[75vh] p-6 bg-gray-50">
-                {/* ──────────────────── DOCUMENT AREA ──────────────────── */}
-                <div id="comprovante-print-area" className="bg-white p-8 rounded-lg border border-gray-200 shadow-sm" style={{fontFamily:'Arial, sans-serif', fontSize:'11pt', color:'#000', lineHeight:'1.7'}}>
-
-                  {/* Header */}
-                  <div className="header" style={{display:'flex', alignItems:'center', gap:'14px', marginBottom:'48px'}}>
-                    {settings?.logoUrl && (
-                      <img src={settings.logoUrl} className="logo" style={{height:'64px', width:'auto', flexShrink:0}} alt="logo" />
-                    )}
-                    <div className="header-text" style={{textAlign:'left'}}>
-                      <p style={{fontSize:'10pt', fontWeight:'bold', textTransform:'uppercase', margin:'0 0 2px'}}>ESTADO DE SANTA CATARINA</p>
-                      <p style={{fontSize:'10pt', fontWeight:'bold', textTransform:'uppercase', margin:'0 0 2px'}}>DEPARTAMENTO ESTADUAL DE TRÂNSITO</p>
-                      <p style={{fontSize:'10pt', fontWeight:'bold', textTransform:'uppercase', margin:'0'}}>
-                        {schedLocationCity ? `AGÊNCIA REGIONAL DE ${schedLocationCity.name.toUpperCase()} - CNH` : 'AGÊNCIA REGIONAL - CNH'}
-                      </p>
-                    </div>
-                  </div>
-
-                  {/* Title */}
-                  <h1 style={{fontSize:'14pt', fontWeight:'bold', textAlign:'center', textTransform:'uppercase', margin:'0 0 36px', letterSpacing:'1px'}}>
-                    COMPROVANTE DE AGENDAMENTO
-                  </h1>
-
-                  {type === ExamType.COMMON && specialExamLabel(req) ? (
-                    <>
-                      {/* Body text — PCD / REABILITAÇÃO */}
-                      <p style={{fontSize:'11pt', margin:'0 0 16px', lineHeight:'1.8'}}>
-                        Segue agendamento solicitado por <strong>{candidateName} (CPF: {candidateCpf})</strong> para a <strong>{specialExamLabel(req)}:</strong>
-                      </p>
-                      <div style={{margin:'0 0 10px'}}> 📅 <strong>Data:</strong> {fullDate}</div>
-                      <div style={{margin:'0 0 10px'}}> ⏰ <strong>Hora:</strong> {sched.time} (Chegar 20 min antes)</div>
-                      {examAddress && <div style={{margin:'0 0 10px'}}> 📍 <strong>Local do Exame:</strong> {examAddress}</div>}
-                      <br />
-                      <div style={{margin:'0 0 10px'}}> ♿ <strong>Restrição da CNH:</strong> {restrictionText || 'Nenhuma'}</div>
-                      {receiptInstructor(req) && <div style={{margin:'0 0 10px'}}><strong>Instrutor:</strong> {receiptInstructor(req)}</div>}
-                      <br />
-                      {req.vehiclePlate && <div style={{margin:'0 0 10px'}}>🚗 <strong>Placa:</strong> {req.vehiclePlate}</div>}
-                      <p style={{marginTop:'36px', fontSize:'10pt', lineHeight:'1.7', color:'#222', textAlign:'justify'}}>
-                        🚫 <strong>Em caso de ausência ou cancelamento por:</strong> incapacidade técnica manifesta e reiterada do candidato, instabilidade emocional, comportamento incompatível com a prova ou circunstâncias externas que comprometam a segurança do exame, será necessário aguardar <strong>20 dias</strong> antes de solicitar novo agendamento.
-                      </p>
-                    </>
-                  ) : (
-                    <>
-                      {/* Body text — padrão */}
-                      <p style={{fontSize:'11pt', margin:'0 0 16px', lineHeight:'1.8'}}>
-                        Eu&nbsp;<strong>{candidateName}</strong>, portador(a) do CPF <strong>{candidateCpf}</strong>, declaro estar ciente do&nbsp;<strong>AGENDAMENTO DO EXAME PRÁTICO</strong>;
-                      </p>
-                      <div style={{margin:'0 0 14px'}}><strong>Data:</strong> {fullDate}</div>
-                      <div style={{margin:'0 0 14px'}}><strong>Hora:</strong> {sched.time} <em style={{fontSize:'8.5pt', color:'#444'}}>(Chegar 20min antes)</em></div>
-                      {examAddress && (
-                        <div style={{margin:'0 0 14px'}}><strong>Local do Exame:</strong> {examAddress}</div>
-                      )}
-                      <div style={{margin:'0 0 14px'}}><strong>Categoria:</strong> {category}</div>
-                      <div style={{margin:'0 0 14px'}}><strong>Restrição da CNH:</strong> {restrictionText || <span style={{color:'#555'}}>Nenhuma</span>}</div>
-                      {req.instructor && (
-                        <div style={{margin:'14px 0 14px'}}><strong>Instrutor:</strong> {req.instructor} <em style={{fontSize:'9pt', color:'#444'}}>(A presença do seu instrutor é obrigatória no dia)</em></div>
-                      )}
-                      {req.vehiclePlate && (
-                        <div style={{margin:'0 0 14px'}}><strong>Placa:</strong> {req.vehiclePlate}</div>
-                      )}
-                      <p style={{marginTop:'72px', fontSize:'10.5pt', lineHeight:'1.8', color:'#222'}}>
-                        <strong>Atenção:</strong> <span style={{fontWeight:600}}>É obrigatório apresentar, no dia, um documento oficial com foto, válido e em bom estado de conservação, e a LADV - Licença de Aprendizagem de Direção Veicular.</span>
-                      </p>
-                      <p style={{fontSize:'10pt', lineHeight:'1.7', color:'#222', marginTop:'28px', textAlign:'justify'}}>
-                        <strong>Em caso de cancelamento por:</strong> incapacidade técnica manifesta e reiterada do candidato, instabilidade emocional, comportamento incompatível com a prova ou circunstâncias externas que comprometam a segurança do exame, será necessário aguardar <strong>20 dias</strong> antes de solicitar novo agendamento.
-                      </p>
-                    </>
-                  )}
-
-                  {/* Location + date */}
-                  <p style={{marginTop:'80px', fontSize:'11pt', textAlign:'center'}}>
-                    Balneário Camboriú, SC, {todayFormatted}.
-                  </p>
-
-                  {/* Signature */}
-                  <div style={{marginTop:'60px', textAlign:'center'}}>
-                    <div style={{borderTop:'1.5px solid #000', width:'360px', margin:'0 auto 6px'}}></div>
-                    <p style={{fontSize:'11pt', fontWeight:'bold', textTransform:'uppercase', margin:'0'}}>
-                      {candidateName}
-                    </p>
-                  </div>
-
-
-                </div>{/* /comprovante-print-area */}
-              </div>
-            </div>
-          </div>
-        );
-      })()}
+      {comprovanteReq && selectedSchedule && (
+        <ComprovanteModal
+          request={comprovanteReq}
+          schedule={selectedSchedule}
+          type={type}
+          examLocations={examLocations}
+          cities={cities}
+          settings={settings}
+          userName={user.name}
+          onClose={() => setComprovanteReq(null)}
+        />
+      )}
 
       {/* MODAL CONFIRMAÇÃO REMOÇÃO DE CANDIDATO DA BANCA */}
       {removeConfirmReq && (() => {
