@@ -31,7 +31,10 @@ const parseDate = (value?: string) => {
 
 const formatDate = (value?: string) => {
   const date = parseDate(value);
-  return date ? date.toLocaleDateString('pt-BR') : '-';
+  if (!date) return '-';
+  const day = String(date.getDate()).padStart(2, '0');
+  const month = String(date.getMonth() + 1).padStart(2, '0');
+  return `${day}/${month}`;
 };
 
 const weekdayOf = (value?: string) => {
@@ -283,8 +286,14 @@ export default function QuickScheduleModal({
               <h4 className="text-lg font-bold text-gray-900">Candidato agendado!</h4>
               <p className="text-sm text-gray-600 mt-1">
                 <strong>{candidateName}</strong> entrou na banca de{' '}
-                <strong>{formatDate(result.schedule.date)}</strong> às <strong>{result.schedule.time}</strong> — Categoria{' '}
-                {result.category}.
+                <strong className="text-red-600">{formatDate(result.schedule.date)}</strong> às{' '}
+                <strong className="text-red-600">{result.schedule.time}</strong>
+                {cityOf(result.schedule) && (
+                  <>
+                    {' '}— <strong className="text-red-600">{cityOf(result.schedule)}</strong>
+                  </>
+                )}{' '}
+                — Categoria {result.category}.
               </p>
             </div>
             {userRole === 'OPERATOR' ? (
@@ -384,8 +393,8 @@ export default function QuickScheduleModal({
                   >
                     <div className="min-w-0">
                       <div className="flex items-center gap-2 flex-wrap">
-                        <span className="font-bold text-gray-900 text-sm">{formatDate(schedule.date)}</span>
-                        <span className="text-xs font-semibold text-blue-700 bg-blue-100 px-2 py-0.5 rounded">
+                        <span className="font-bold text-red-600 text-base">{formatDate(schedule.date)}</span>
+                        <span className="text-xs font-bold text-red-700 bg-red-50 border border-red-200 px-2 py-0.5 rounded">
                           {schedule.time}
                         </span>
                         {schedule.code && (
@@ -398,8 +407,8 @@ export default function QuickScheduleModal({
                           Examinador: <span className="font-medium text-gray-700">{examinerNamesOf(schedule)}</span>
                         </div>
                       )}
-                      <div className="text-[11px] text-gray-500 flex items-center gap-1 mt-0.5 min-w-0">
-                        <MapPin className="h-3 w-3 shrink-0" />
+                      <div className="text-xs font-bold text-red-600 flex items-center gap-1 mt-0.5 min-w-0">
+                        <MapPin className="h-3.5 w-3.5 shrink-0" />
                         <span className="truncate">{city || 'Cidade não informada'}</span>
                       </div>
                     </div>
@@ -473,15 +482,15 @@ export default function QuickScheduleModal({
 
             <div className="border-t pt-3">
               <div className="text-[10px] font-bold text-gray-400 uppercase tracking-wider mb-1">Banca</div>
-              <div className="font-bold text-gray-900">
+              <div className="font-bold text-red-600 text-base">
                 {formatDate(confirmTarget.date)} às {confirmTarget.time}
-                {confirmTarget.code && <span className="text-gray-400 font-mono text-xs ml-2">#{confirmTarget.code}</span>}
+                {confirmTarget.code && <span className="text-gray-400 font-mono text-xs ml-2 font-normal">#{confirmTarget.code}</span>}
               </div>
               <div className="text-gray-600">{weekdayOf(confirmTarget.date)}</div>
               {examinerNamesOf(confirmTarget) && (
                 <div className="text-gray-600">Examinador: {examinerNamesOf(confirmTarget)}</div>
               )}
-              <div className="text-gray-600">{cityOf(confirmTarget) || 'Cidade não informada'}</div>
+              <div className="font-bold text-red-600">{cityOf(confirmTarget) || 'Cidade não informada'}</div>
               <div className="text-gray-500 text-xs mt-1">
                 {vacancyOf(confirmTarget, category)} vaga(s) restante(s) nesta categoria
               </div>
