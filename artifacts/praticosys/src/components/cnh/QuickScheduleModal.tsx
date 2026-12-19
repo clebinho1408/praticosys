@@ -263,7 +263,7 @@ export default function QuickScheduleModal({
           onClick={(e) => e.stopPropagation()}
         >
           {/* Cabeçalho azul */}
-          <div className="px-6 py-4 bg-blue-600 text-white flex items-start justify-between gap-4 shrink-0">
+          <div className="px-6 py-4 bg-blue-500 text-white flex items-start justify-between gap-4 shrink-0">
             <div className="min-w-0">
               <div className="flex items-center gap-2.5">
                 <Calendar className="h-5 w-5 text-white shrink-0" />
@@ -506,7 +506,7 @@ export default function QuickScheduleModal({
             onClick={(e) => e.stopPropagation()}
           >
             {/* Cabeçalho vermelho */}
-            <div className="px-6 py-4 bg-red-600 text-white flex items-center justify-between shrink-0">
+            <div className="px-6 py-4 bg-red-500 text-white flex items-center justify-between shrink-0">
               <div className="flex items-center gap-2">
                 <AlertTriangle className="h-4 w-4 text-white shrink-0" />
                 <h4 className="text-base font-bold text-white">Confirmar agendamento</h4>
