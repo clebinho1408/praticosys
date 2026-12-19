@@ -165,28 +165,26 @@ export function buildComprovanteBodyHtml(params: Omit<ComprovanteParams, 'userNa
     `;
 
   return `
-    <div style="font-family:Arial,sans-serif;font-size:11pt;color:#000;line-height:1.7;">
-      <div class="header" style="display:flex;align-items:center;gap:14px;margin-bottom:48px;">
-        ${logoImg}
-        <div class="header-text" style="text-align:left;">
-          <p style="font-size:10pt;font-weight:bold;text-transform:uppercase;margin:0 0 2px;">ESTADO DE SANTA CATARINA</p>
-          <p style="font-size:10pt;font-weight:bold;text-transform:uppercase;margin:0 0 2px;">DEPARTAMENTO ESTADUAL DE TRÂNSITO</p>
-          <p style="font-size:10pt;font-weight:bold;text-transform:uppercase;margin:0;">${escapeHtml(d.agencySubtitle)}</p>
-        </div>
+    <div class="header" style="display:flex;align-items:center;gap:14px;margin-bottom:48px;">
+      ${logoImg}
+      <div class="header-text" style="text-align:left;">
+        <p style="font-size:10pt;font-weight:bold;text-transform:uppercase;margin:0 0 2px;">ESTADO DE SANTA CATARINA</p>
+        <p style="font-size:10pt;font-weight:bold;text-transform:uppercase;margin:0 0 2px;">DEPARTAMENTO ESTADUAL DE TRÂNSITO</p>
+        <p style="font-size:10pt;font-weight:bold;text-transform:uppercase;margin:0;">${escapeHtml(d.agencySubtitle)}</p>
       </div>
-      <h1 style="font-size:14pt;font-weight:bold;text-align:center;text-transform:uppercase;margin:0 0 36px;letter-spacing:1px;">
-        COMPROVANTE DE AGENDAMENTO
-      </h1>
-      ${contentHtml}
-      <p style="margin-top:80px;font-size:11pt;text-align:center;">
-        Balneário Camboriú, SC, ${escapeHtml(d.todayFormatted)}.
+    </div>
+    <h1 style="font-size:14pt;font-weight:bold;text-align:center;text-transform:uppercase;margin:0 0 36px;letter-spacing:1px;">
+      COMPROVANTE DE AGENDAMENTO
+    </h1>
+    ${contentHtml}
+    <p style="margin-top:80px;font-size:11pt;text-align:center;">
+      Balneário Camboriú, SC, ${escapeHtml(d.todayFormatted)}.
+    </p>
+    <div style="margin-top:60px;text-align:center;">
+      <div style="border-top:1.5px solid #000;width:360px;margin:0 auto 6px;"></div>
+      <p style="font-size:11pt;font-weight:bold;text-transform:uppercase;margin:0;">
+        ${escapeHtml(d.candidateName)}
       </p>
-      <div style="margin-top:60px;text-align:center;">
-        <div style="border-top:1.5px solid #000;width:360px;margin:0 auto 6px;"></div>
-        <p style="font-size:11pt;font-weight:bold;text-transform:uppercase;margin:0;">
-          ${escapeHtml(d.candidateName)}
-        </p>
-      </div>
     </div>
   `;
 }
