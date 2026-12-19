@@ -257,35 +257,37 @@ export default function QuickScheduleModal({
         onClick={onClose}
       >
         <div
-          className="bg-white rounded-xl shadow-2xl border border-slate-200 w-full max-w-2xl max-h-[88vh] flex flex-col overflow-hidden"
+          className={`bg-white rounded-xl shadow-2xl border border-slate-200 w-full ${
+            result ? 'max-w-md' : 'max-w-2xl'
+          } max-h-[88vh] flex flex-col overflow-hidden`}
           onClick={(e) => e.stopPropagation()}
         >
-          {/* Cabeçalho limpo */}
-          <div className="px-6 py-5 border-b border-slate-200 flex items-start justify-between gap-4 shrink-0 bg-white">
+          {/* Cabeçalho azul */}
+          <div className="px-6 py-4 bg-blue-600 text-white flex items-start justify-between gap-4 shrink-0">
             <div className="min-w-0">
               <div className="flex items-center gap-2.5">
-                <Calendar className="h-5 w-5 text-blue-600 shrink-0" />
-                <h3 className="text-lg font-bold text-slate-900 tracking-tight">
+                <Calendar className="h-5 w-5 text-white shrink-0" />
+                <h3 className="text-lg font-bold text-white tracking-tight">
                   Colocar na banca
                 </h3>
               </div>
-              <div className="mt-1.5 flex items-center flex-wrap gap-x-2 gap-y-0.5 text-xs text-slate-600">
-                <span className="font-semibold text-slate-800 uppercase truncate max-w-[260px] sm:max-w-[360px]">
+              <div className="mt-1 flex items-center flex-wrap gap-x-2 gap-y-0.5 text-xs text-white/90">
+                <span className="font-semibold text-white uppercase truncate max-w-[240px] sm:max-w-[340px]">
                   {candidateName || '-'}
                 </span>
-                <span className="text-slate-300" aria-hidden="true">·</span>
-                <span className="font-mono tabular-nums text-slate-600">
+                <span className="text-white/50" aria-hidden="true">·</span>
+                <span className="font-mono tabular-nums text-white/90">
                   CPF {request.cpf || '-'}
                 </span>
-                <span className="text-slate-300" aria-hidden="true">·</span>
-                <span className="font-medium text-slate-700">
+                <span className="text-white/50" aria-hidden="true">·</span>
+                <span className="font-medium text-white">
                   Cat. {request.intendedCategory || '-'}
                 </span>
               </div>
             </div>
             <button
               onClick={onClose}
-              className="p-2 -mr-2 -mt-1 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 transition-colors"
+              className="p-1.5 -mr-1.5 -mt-0.5 rounded-lg text-white/80 hover:text-white hover:bg-white/15 transition-colors"
               title="Fechar"
             >
               <X className="h-5 w-5" />
@@ -293,45 +295,44 @@ export default function QuickScheduleModal({
           </div>
 
           {result ? (
-            /* ── Tela de sucesso ───────────────────────────────────────────── */
-            <div className="p-8 flex flex-col items-center text-center gap-6">
-              <div className="h-14 w-14 rounded-full bg-green-50 border border-green-100 flex items-center justify-center">
-                <Check className="h-7 w-7 text-green-600" />
+            /* ── Tela de sucesso compacta ──────────────────────────────────── */
+            <div className="p-5 flex flex-col items-center text-center gap-4">
+              <div className="h-11 w-11 rounded-full bg-green-50 border border-green-100 flex items-center justify-center">
+                <Check className="h-6 w-6 text-green-600" />
               </div>
 
-              <div className="space-y-2 max-w-md">
-                <h4 className="text-lg font-bold text-slate-900">Candidato agendado</h4>
-                <p className="text-sm text-slate-600 leading-relaxed">
-                  <span className="font-semibold text-slate-900 uppercase">{candidateName}</span> foi colocado na banca de{' '}
+              <div className="space-y-1">
+                <h4 className="text-base font-bold text-slate-900">Candidato agendado</h4>
+                <p className="text-sm text-slate-600 leading-snug">
+                  <span className="font-semibold text-slate-900 uppercase">{candidateName}</span> — banca{' '}
                   <span className="font-bold text-red-600 tabular-nums">{formatDate(result.schedule.date)}</span> às{' '}
                   <span className="font-bold text-red-600 tabular-nums">{result.schedule.time}</span>
                   {cityOf(result.schedule) && (
                     <>
-                      {' '}— <span className="font-bold text-red-600">{cityOf(result.schedule)}</span>
+                      {' '}· <span className="font-bold text-red-600">{cityOf(result.schedule)}</span>
                     </>
                   )}
-                  .
                 </p>
               </div>
 
               {error && (
-                <div className="w-full max-w-sm px-4 py-2.5 rounded-lg bg-red-50 border border-red-200 text-red-700 text-xs font-medium">
+                <div className="w-full px-3.5 py-2 rounded-lg bg-red-50 border border-red-200 text-red-700 text-xs font-medium">
                   {error}
                 </div>
               )}
 
-              <div className="w-full max-w-sm flex flex-col gap-3">
+              <div className="w-full flex flex-col gap-2 pt-1">
                 {userRole === 'OPERATOR' ? (
                   <button
                     onClick={handlePrintReceipt}
-                    className="w-full flex items-center justify-center gap-2 px-5 py-3 rounded-lg font-semibold text-sm text-white bg-blue-600 hover:bg-blue-700 transition-colors whitespace-nowrap"
+                    className="w-full flex items-center justify-center gap-2 px-4 py-2.5 rounded-lg font-semibold text-sm text-white bg-blue-600 hover:bg-blue-700 transition-colors whitespace-nowrap"
                   >
                     <Printer className="h-4 w-4 shrink-0" /> Imprimir comprovante de agendamento
                   </button>
                 ) : (
                   <button
                     onClick={handleCopyReceipt}
-                    className={`w-full flex items-center justify-center gap-2 px-5 py-3 rounded-lg font-semibold text-sm text-white transition-colors whitespace-nowrap ${
+                    className={`w-full flex items-center justify-center gap-2 px-4 py-2.5 rounded-lg font-semibold text-sm text-white transition-colors whitespace-nowrap ${
                       copied ? 'bg-green-600' : 'bg-blue-600 hover:bg-blue-700'
                     }`}
                   >
@@ -348,7 +349,7 @@ export default function QuickScheduleModal({
                 )}
                 <button
                   onClick={onClose}
-                  className="w-full py-2.5 rounded-lg text-sm font-semibold text-slate-600 hover:text-slate-900 hover:bg-slate-100 transition-colors"
+                  className="w-full py-2 rounded-lg text-sm font-semibold text-slate-600 hover:text-slate-900 hover:bg-slate-100 transition-colors"
                 >
                   Fechar
                 </button>
@@ -504,15 +505,15 @@ export default function QuickScheduleModal({
             className="bg-white rounded-xl shadow-2xl border border-slate-200 w-full max-w-sm max-h-[90vh] flex flex-col overflow-hidden"
             onClick={(e) => e.stopPropagation()}
           >
-            {/* Cabeçalho */}
-            <div className="px-6 py-4 border-b border-slate-200 flex items-center justify-between shrink-0">
+            {/* Cabeçalho vermelho */}
+            <div className="px-6 py-4 bg-red-600 text-white flex items-center justify-between shrink-0">
               <div className="flex items-center gap-2">
-                <AlertTriangle className="h-4 w-4 text-amber-600 shrink-0" />
-                <h4 className="text-base font-bold text-slate-900">Confirmar agendamento</h4>
+                <AlertTriangle className="h-4 w-4 text-white shrink-0" />
+                <h4 className="text-base font-bold text-white">Confirmar agendamento</h4>
               </div>
               <button
                 onClick={() => setConfirmTarget(null)}
-                className="p-1.5 -mr-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 transition-colors"
+                className="p-1.5 -mr-1.5 rounded-lg text-white/80 hover:text-white hover:bg-white/15 transition-colors"
                 title="Fechar"
               >
                 <X className="h-4 w-4" />
