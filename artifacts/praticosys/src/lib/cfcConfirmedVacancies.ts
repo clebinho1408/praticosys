@@ -6,23 +6,22 @@ export function confirmedVacancies(
   examiners: Examiner[],
 ): [string, number][] {
   if (request.categoryQuantities && Object.keys(request.categoryQuantities).length > 0) {
-    return Object.entries(request.categoryQuantities);
-  }
-  if (request.requestType !== RequestType.FIXA) {
-    return Object.entries(request.categoryQuantities ?? {});
+    // Se houver categoryQuantities, filtra chaves válidas (A, B, C, D, E, PCD) com quantidade > 0 ou definidos
+    const entries = Object.entries(request.categoryQuantities).filter(([_, qty]) => qty != null && !isNaN(Number(qty)));
+    if (entries.length > 0) return entries as [string, number][];
   }
   const examiner = examiners.find(item => item.id === request.examinerId);
   if (!examiner) return [];
-  const categories = request.intendedCategory?.split(',') ?? [];
-  const firstLicense = request.examType !== ExamType.PCD &&
-    !categories.some(category => ['C', 'D', 'E'].includes(category)) &&
-    (categories.some(category => ['A', 'B'].includes(category)) || request.schoolId === 'CNH_BRASIL');
-  const capacities: [string, number | null | undefined][] = [
-    ['A', examiner.defaultMaxSlotsA],
-    ['B', examiner.defaultMaxSlotsB],
-    ['C/D/E', examiner.defaultMaxSlotsMudanca],
-  ];
-  // An explicit zero is a configured capacity; absent values are not invented.
-  return capacities.filter((entry): entry is [string, number] =>
-    entry[1] != null && (!firstLicense || entry[0] !== 'C/D/E'));
+  const categories = (request.intendedCategory || 'A,B').split(',').map(c => c.trim()).filter(Boolean);
+  const result: [string, number][] = [];
+  for (const cat of categories) {
+    let val: number | null | undefined = null;
+    if (cat === 'A') val = examiner.defaultMaxSlotsA;
+    else if (cat === 'B') val = examiner.defaultMaxSlotsB;
+    else if (['C', 'D', 'E'].includes(cat)) val = examiner.defaultMaxSlotsMudanca;
+    if (val != null) {
+      result.push([cat, Number(val)]);
+    }
+  }
+  return result;
 }

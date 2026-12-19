@@ -17,7 +17,7 @@ import {
 } from "@workspace/db";
 import { decryptInstructorPiiSafe } from "../../../db/pii-crypto.js";
 // @ts-ignore Shared banca status rule.
-import { calculateBancaStatus } from "../../../functions/_banca-status.js";
+import { calculateBancaStatus, bancaCloseInstant } from "../../../functions/_banca-status.js";
 // @ts-ignore Shared banca-close email helper (pdfkit via import dinâmico).
 import { sendBancaClosedEmail } from "../../../functions/_banca-email.js";
 
@@ -25,10 +25,14 @@ import { sendBancaClosedEmail } from "../../../functions/_banca-email.js";
 const emailedSchedules = new Set<string>();
 
 /** Envia a lista de candidatos da banca CNH para os examinadores escalados quando a banca fecha. */
-export async function maybeEmailBancaListOnClose(s: any): Promise<void> {
+export async function maybeEmailBancaListOnClose(s: any, now: Date = new Date()): Promise<void> {
   try {
     if (!s?.id || s.type !== "COMMON") return;
     if (s.emailStatus === "SENT" || emailedSchedules.has(s.id)) return;
+
+    // Envio somente a partir das 18:30 (horário de São Paulo) do dia útil anterior.
+    const closeAt = bancaCloseInstant(s.date, s.time);
+    if (!closeAt || now.getTime() < closeAt.getTime()) return;
 
     const candidates = await db
       .select()
@@ -125,27 +129,33 @@ export async function refreshBancaStatuses(now: Date = new Date()): Promise<numb
   let changed = 0;
   for (const s of schedules) {
     const next = calculateBancaStatus(s.date, s.time, s.status, now);
-    if (next === s.status) continue;
-    if (next === "CONCLUDED" && s.status !== "CONCLUDED") {
-      for (const t of [cnhbrasilRequests, cfcRequests, pcdRequests] as any[]) {
-        await db
-          .update(t)
-          .set({ status: "WAITING_RESULT", updatedAt: new Date() })
-          .where(and(eq(t.scheduleId, s.id), eq(t.status, "SCHEDULED")));
+    if (next !== s.status) {
+      if (next === "CONCLUDED" && s.status !== "CONCLUDED") {
+        for (const t of [cnhbrasilRequests, cfcRequests, pcdRequests] as any[]) {
+          await db
+            .update(t)
+            .set({ status: "WAITING_RESULT", updatedAt: new Date() })
+            .where(and(eq(t.scheduleId, s.id), eq(t.status, "SCHEDULED")));
+        }
       }
+      await db.update(examSchedules).set({ status: next }).where(eq(examSchedules.id, s.id));
+      s.status = next;
+      changed += 1;
     }
-    await db.update(examSchedules).set({ status: next }).where(eq(examSchedules.id, s.id));
-    s.status = next;
-    changed += 1;
-    if (next === "CLOSED") await maybeEmailBancaListOnClose(s);
+    // Envio (e nova tentativa, quando falhou) da lista ao examinador: só a partir
+    // das 18:30 de São Paulo; a própria função ignora bancas já enviadas.
+    if (s.status === "CLOSED" && s.emailStatus !== "SENT") {
+      await maybeEmailBancaListOnClose(s, now);
+    }
   }
   return changed;
 }
 
 let timer: NodeJS.Timeout | null = null;
 
-/** Verifica o status das bancas a cada `intervalMs` (padrão: 5 minutos). */
-export function startBancaStatusJob(intervalMs = 5 * 60 * 1000): void {
+/** Verifica o status das bancas a cada `intervalMs` (padrão: 1 minuto, para o
+ *  e-mail sair às 18:30 em ponto, sem esperar o ciclo de 5 minutos). */
+export function startBancaStatusJob(intervalMs = 60 * 1000): void {
   if (timer) return;
   const run = async () => {
     try {

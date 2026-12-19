@@ -483,11 +483,12 @@ export async function buildBancaPdf(
     return (ia === -1 ? 99 : ia) - (ib === -1 ? 99 : ib);
   });
 
+  // Páginas extras: apenas o rodapé. O cabeçalho institucional (logo + títulos)
+  // aparece somente na primeira página.
   const newPage = (): number => {
     doc.addPage();
-    const top = drawHeader();
     drawFooter();
-    return drawBancaInfo(top);
+    return M;
   };
 
   for (const category of categories) {
@@ -624,7 +625,11 @@ export async function sendBancaClosedEmail(
   const uniqueTo = [...new Set(examiners.map(e => e.email.trim()).filter(Boolean))];
   if (uniqueTo.length === 0) return { ok: true, sentTo: [] };
 
-  const subject = `[PráticoSys] Lista de Candidatos — Banca ${schedule.code ?? "-"}`;
+  const subject = (() => {
+    const [, subMonth, subDay] = String(schedule.date).split("T")[0].split("-");
+    const dateLabel = subDay && subMonth ? `${subDay}-${subMonth}` : "-";
+    return `[PráticoSys] Lista de Candidatos — ${dateLabel}`;
+  })();
 
   // Os dados sensíveis estão criptografados no banco (enc:v1:...); descriptografa antes do PDF/HTML.
   let plainCandidates: BancaCloseCandidate[];
@@ -637,12 +642,29 @@ export async function sendBancaClosedEmail(
   }
 
   let pdf: Buffer | null = null;
-  try {
-    pdf = await buildBancaPdf(schedule, examiners, plainCandidates, instructors);
-  } catch (cause) {
-    console.error("[banca-email] Falha ao gerar PDF; enviando e-mail sem anexo", {
-      error: cause instanceof Error ? cause.message : "unknown",
-    });
+  let pdfError: string | null = null;
+  for (let attempt = 1; attempt <= 2 && !pdf; attempt += 1) {
+    try {
+      pdf = await buildBancaPdf(schedule, examiners, plainCandidates, instructors);
+    } catch (cause) {
+      pdfError = cause instanceof Error ? cause.message : String(cause);
+      console.error("[banca-email] Falha ao gerar PDF", {
+        attempt,
+        banca: schedule.code ?? null,
+        error: pdfError,
+        stack: cause instanceof Error ? cause.stack : undefined,
+      });
+    }
+  }
+
+  // Sem o PDF não existe lista para o examinador: falha explicitamente para a banca
+  // ficar com emailStatus=ERROR e o job tentar de novo, em vez de enviar o e-mail
+  // sem anexo e marcá-lo como enviado.
+  if (!pdf) {
+    return {
+      ok: false,
+      message: `Falha ao gerar o PDF da lista de candidatos${pdfError ? `: ${pdfError}` : "."}`,
+    };
   }
 
   // Nome do arquivo: "Lista de Candidatos do Exame Prático DD-MM.pdf"
