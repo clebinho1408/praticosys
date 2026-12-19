@@ -262,32 +262,32 @@ export default function QuickScheduleModal({
           } max-h-[88vh] flex flex-col overflow-hidden`}
           onClick={(e) => e.stopPropagation()}
         >
-          {/* Cabeçalho azul */}
-          <div className="px-6 py-4 bg-blue-500 text-white flex items-start justify-between gap-4 shrink-0">
+          {/* Cabeçalho azul claro */}
+          <div className="px-6 py-4 bg-blue-50 border-b border-blue-200 text-black flex items-start justify-between gap-4 shrink-0">
             <div className="min-w-0">
               <div className="flex items-center gap-2.5">
-                <Calendar className="h-5 w-5 text-white shrink-0" />
-                <h3 className="text-lg font-bold text-white tracking-tight">
+                <Calendar className="h-5 w-5 text-black shrink-0" />
+                <h3 className="text-lg font-bold text-black tracking-tight">
                   Colocar na banca
                 </h3>
               </div>
-              <div className="mt-1 flex items-center flex-wrap gap-x-2 gap-y-0.5 text-xs text-white/90">
-                <span className="font-semibold text-white uppercase truncate max-w-[240px] sm:max-w-[340px]">
+              <div className="mt-1 flex items-center flex-wrap gap-x-2 gap-y-0.5 text-xs text-black/80">
+                <span className="font-semibold text-black uppercase truncate max-w-[240px] sm:max-w-[340px]">
                   {candidateName || '-'}
                 </span>
-                <span className="text-white/50" aria-hidden="true">·</span>
-                <span className="font-mono tabular-nums text-white/90">
+                <span className="text-black/40" aria-hidden="true">·</span>
+                <span className="font-mono tabular-nums text-black/80">
                   CPF {request.cpf || '-'}
                 </span>
-                <span className="text-white/50" aria-hidden="true">·</span>
-                <span className="font-medium text-white">
+                <span className="text-black/40" aria-hidden="true">·</span>
+                <span className="font-medium text-black">
                   Cat. {request.intendedCategory || '-'}
                 </span>
               </div>
             </div>
             <button
               onClick={onClose}
-              className="p-1.5 -mr-1.5 -mt-0.5 rounded-lg text-white/80 hover:text-white hover:bg-white/15 transition-colors"
+              className="p-1.5 -mr-1.5 -mt-0.5 rounded-lg text-black/70 hover:text-black hover:bg-blue-100 transition-colors"
               title="Fechar"
             >
               <X className="h-5 w-5" />
@@ -505,15 +505,15 @@ export default function QuickScheduleModal({
             className="bg-white rounded-xl shadow-2xl border border-slate-200 w-full max-w-sm max-h-[90vh] flex flex-col overflow-hidden"
             onClick={(e) => e.stopPropagation()}
           >
-            {/* Cabeçalho vermelho */}
-            <div className="px-6 py-4 bg-red-500 text-white flex items-center justify-between shrink-0">
+            {/* Cabeçalho vermelho claro */}
+            <div className="px-6 py-4 bg-red-50 border-b border-red-200 text-black flex items-center justify-between shrink-0">
               <div className="flex items-center gap-2">
-                <AlertTriangle className="h-4 w-4 text-white shrink-0" />
-                <h4 className="text-base font-bold text-white">Confirmar agendamento</h4>
+                <AlertTriangle className="h-4 w-4 text-black shrink-0" />
+                <h4 className="text-base font-bold text-black">Confirmar agendamento</h4>
               </div>
               <button
                 onClick={() => setConfirmTarget(null)}
-                className="p-1.5 -mr-1.5 rounded-lg text-white/80 hover:text-white hover:bg-white/15 transition-colors"
+                className="p-1.5 -mr-1.5 rounded-lg text-black/70 hover:text-black hover:bg-red-100 transition-colors"
                 title="Fechar"
               >
                 <X className="h-4 w-4" />
