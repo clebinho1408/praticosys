@@ -14,10 +14,13 @@ export function validCpf(value: string): boolean {
 }
 
 type Identity = { id: string; role: string; allowedModules?: unknown };
-export function canLookupCpf(user: Identity | undefined): boolean {
+export function canLookupCpf(user: Identity | undefined, module: string = 'CNH_BRASIL'): boolean {
+  if (module !== 'CNH_BRASIL' && module !== 'PCD') return false;
   if (!user || !['ADMIN', 'SUPERVISOR', 'OPERATOR', 'INSTRUCTOR'].includes(user.role)) return false;
+  if (user.role === 'INSTRUCTOR' && module !== 'CNH_BRASIL') return false;
+  const requiredModule = module === 'PCD' ? 'pcd' : 'cnh';
   if (['OPERATOR', 'SUPERVISOR'].includes(user.role) && Array.isArray(user.allowedModules)
-    && user.allowedModules.length && !user.allowedModules.includes('cnh')) return false;
+    && user.allowedModules.length && !user.allowedModules.includes(requiredModule)) return false;
   return true;
 }
 export function cpfSettingError(body: any, role?: string): string | undefined {
@@ -45,7 +48,7 @@ export async function lookupCpf(options: {
   consumeQuota: () => Promise<boolean>; fetcher?: typeof fetch; timeoutMs?: number;
 }): Promise<{ status: number; body: { name: string } | { error: string } }> {
   if (!options.user) return fail(401, 'Faça login novamente.');
-  if (!canLookupCpf(options.user) || options.body?.module !== 'CNH_BRASIL') return fail(403, 'Consulta não autorizada neste módulo.');
+  if (!canLookupCpf(options.user, options.body?.module)) return fail(403, 'Consulta não autorizada neste módulo.');
   if (!options.enabled) return fail(409, 'Autopreenchimento desativado.');
   if (typeof options.body?.cpf !== 'string' || !validCpf(options.body.cpf)) return fail(400, messages[400]);
   if (!options.key) return fail(503, 'Serviço de CPF não configurado no servidor.');

@@ -14,6 +14,8 @@ import {
   X,
 } from 'lucide-react';
 import { api } from '../services/api';
+import { useCpfAutofill } from '../hooks/useCpfAutofill';
+import { cleanCpf, isValidCpf } from '../services/cpfAutofill';
 import {
   City,
   ExamRequest,
@@ -21,6 +23,7 @@ import {
   ExamType,
   RequestSource,
   RequestType,
+  SystemSettings,
   User,
   UserRole,
 } from '../types';
@@ -151,6 +154,7 @@ const isPcdRecord = (req: ExamRequest): boolean =>
 export default function PCDCondutores({ user }: Props) {
   const [condutores, setCondutores] = useState<ExamRequest[]>([]);
   const [cities, setCities] = useState<City[]>([]);
+  const [settings, setSettings] = useState<SystemSettings | null>(null);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
 
@@ -176,19 +180,34 @@ export default function PCDCondutores({ user }: Props) {
     user.role === UserRole.SUPERVISOR ||
     user.role === UserRole.OPERATOR;
 
+  const cpfAutofill = useCpfAutofill({
+    open: isModalOpen,
+    recordId: editingRecord?.id,
+    enabled: settings?.cnhCpfAutofillEnabled === true && canEdit,
+    cpf: form.cpf,
+    name: form.studentName,
+    setName: (name) => setForm((f) => ({ ...f, studentName: name })),
+    module: 'PCD',
+  });
+
+  const cpfDigits = cleanCpf(form.cpf);
+  const cpfHasInvalidValue = cpfDigits.length === 11 && !isValidCpf(cpfDigits);
+
   const fetchData = useCallback(async () => {
     setLoading(true);
     setLoadError(null);
     try {
-      const [allRequests, allCities] = await Promise.all([
+      const [allRequests, allCities, appSettings] = await Promise.all([
         api.getRequests(),
         api.getCities().catch(() => [] as City[]),
+        api.getSettings().catch(() => null),
       ]);
       const onlyPcd = (Array.isArray(allRequests) ? allRequests : [])
         .filter(isPcdRecord)
         .sort((a, b) => new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime());
       setCondutores(onlyPcd);
       setCities(Array.isArray(allCities) ? allCities : []);
+      if (appSettings) setSettings(appSettings);
     } catch (err: any) {
       setLoadError(err?.message || 'Não foi possível carregar os condutores PCD.');
     } finally {
@@ -265,7 +284,7 @@ export default function PCDCondutores({ user }: Props) {
     setEditingRecord(record);
     setForm({
       status: validStatus,
-      cpf: formatCpf(record.cpf || ''),
+      cpf: cleanCpf(record.cpf || ''),
       studentName: record.studentName || '',
       phone: record.phone ? formatPhone(record.phone) : '',
       city: record.city || '',
@@ -291,15 +310,50 @@ export default function PCDCondutores({ user }: Props) {
     if (!canEdit || saving) return;
 
     const cleanName = form.studentName.trim().toUpperCase();
-    const cleanCpf = form.cpf.replace(/\D/g, '');
-    if (cleanCpf.length > 0 && cleanCpf.length !== 11) {
+    const cleanCpfValue = cleanCpf(form.cpf);
+    const phoneDigits = form.phone.replace(/\D/g, '');
+    const cleanCity = form.city.trim();
+    const cleanCategory = form.intendedCategory.trim();
+    const cleanRestriction = form.cnhRestriction.trim().toUpperCase();
+    const cleanPlate = form.vehiclePlate.trim().toUpperCase();
+
+    if (cleanCpfValue.length !== 11 || !isValidCpf(cleanCpfValue)) {
       setActiveTab('dados');
-      setFormError('CPF inválido. Informe os 11 dígitos.');
+      setFormError(
+        cleanCpfValue.length === 0
+          ? 'Informe o CPF do condutor.'
+          : 'CPF inválido. Confira os 11 dígitos informados.',
+      );
       return;
     }
     if (!cleanName) {
       setActiveTab('dados');
       setFormError('Informe o nome completo do condutor.');
+      return;
+    }
+    if (phoneDigits.length < 10) {
+      setActiveTab('dados');
+      setFormError('Informe um telefone válido com DDD.');
+      return;
+    }
+    if (!cleanCity) {
+      setActiveTab('dados');
+      setFormError('Informe a cidade do condutor.');
+      return;
+    }
+    if (!cleanCategory) {
+      setActiveTab('veiculo');
+      setFormError('Selecione a categoria pretendida.');
+      return;
+    }
+    if (!cleanRestriction) {
+      setActiveTab('veiculo');
+      setFormError('Informe a restrição da CNH.');
+      return;
+    }
+    if (!cleanPlate) {
+      setActiveTab('veiculo');
+      setFormError('Informe a placa do veículo.');
       return;
     }
 
@@ -308,13 +362,13 @@ export default function PCDCondutores({ user }: Props) {
 
     const payload: Partial<ExamRequest> = {
       status: editingRecord ? form.status : ExamStatus.WAITING_SCHEDULING,
-      cpf: cleanCpf ? formatCpf(cleanCpf) : undefined,
+      cpf: cleanCpfValue,
       studentName: cleanName,
-      phone: form.phone.trim() || undefined,
-      city: form.city.trim() || undefined,
-      intendedCategory: form.intendedCategory || 'B',
-      cnhRestriction: form.cnhRestriction.trim().toUpperCase() || undefined,
-      vehiclePlate: form.vehiclePlate.trim().toUpperCase() || undefined,
+      phone: form.phone.trim(),
+      city: cleanCity,
+      intendedCategory: cleanCategory,
+      cnhRestriction: cleanRestriction,
+      vehiclePlate: cleanPlate,
       observation: form.observation.trim() || undefined,
       examType: ExamType.PCD,
       modulo: 'PCD',
@@ -596,7 +650,7 @@ export default function PCDCondutores({ user }: Props) {
               </button>
             </div>
 
-            <form onSubmit={handleSave} className="flex flex-col min-h-0 flex-1">
+            <form onSubmit={handleSave} noValidate className="flex flex-col min-h-0 flex-1">
               <div className="p-6 space-y-4 overflow-y-auto text-sm flex-1">
                 {activeTab === 'dados' && (
                   <>
@@ -623,14 +677,43 @@ export default function PCDCondutores({ user }: Props) {
                     {/* 2. CPF */}
                     <div>
                       <label className="block text-xs font-semibold text-slate-600 mb-1">
-                        CPF
+                        CPF <span className="text-red-500">*</span>
                       </label>
                       <input
                         value={form.cpf}
-                        onChange={(e) => setForm((f) => ({ ...f, cpf: formatCpf(e.target.value) }))}
-                        placeholder="000.000.000-00"
-                        className="w-full px-3 py-2.5 border border-slate-200 rounded-lg font-mono tabular-nums focus:border-blue-500 focus:ring-2 focus:ring-blue-500/15 outline-none"
+                        onChange={(e) => {
+                          const onlyNums = cleanCpf(e.target.value);
+                          setForm((f) => ({ ...f, cpf: onlyNums }));
+                          cpfAutofill.controller.changeCpf(onlyNums);
+                        }}
+                        onPaste={(e) => {
+                          e.preventDefault();
+                          const pasted = e.clipboardData.getData('text') || '';
+                          const onlyNums = cleanCpf(pasted);
+                          setForm((f) => ({ ...f, cpf: onlyNums }));
+                          cpfAutofill.controller.changeCpf(onlyNums);
+                        }}
+                        inputMode="numeric"
+                        maxLength={11}
+                        autoComplete="off"
+                        placeholder="Somente números"
+                        required
+                        aria-invalid={cpfHasInvalidValue}
+                        className={`w-full px-3 py-2.5 border rounded-lg font-mono tabular-nums focus:ring-2 outline-none ${
+                          cpfHasInvalidValue
+                            ? 'border-red-400 focus:border-red-500 focus:ring-red-500/15'
+                            : 'border-slate-200 focus:border-blue-500 focus:ring-blue-500/15'
+                        }`}
                       />
+                      {cpfHasInvalidValue ? (
+                        <p role="alert" className="text-xs text-red-600 mt-1">
+                          CPF inválido. Confira os dígitos informados.
+                        </p>
+                      ) : cpfAutofill.status ? (
+                        <p role="status" aria-live="polite" className="text-xs text-slate-600 mt-1">
+                          {cpfAutofill.status}
+                        </p>
+                      ) : null}
                     </div>
 
                     {/* 3. Nome completo */}
@@ -640,7 +723,11 @@ export default function PCDCondutores({ user }: Props) {
                       </label>
                       <input
                         value={form.studentName}
-                        onChange={(e) => setForm((f) => ({ ...f, studentName: e.target.value }))}
+                        onChange={(e) => {
+                          const val = e.target.value.toUpperCase();
+                          cpfAutofill.controller.manualName(val);
+                          setForm((f) => ({ ...f, studentName: val }));
+                        }}
                         className="w-full px-3 py-2.5 border border-slate-200 rounded-lg focus:border-blue-500 focus:ring-2 focus:ring-blue-500/15 outline-none uppercase"
                         required
                       />
@@ -649,26 +736,28 @@ export default function PCDCondutores({ user }: Props) {
                     {/* 4. Telefone */}
                     <div>
                       <label className="block text-xs font-semibold text-slate-600 mb-1">
-                        Telefone
+                        Telefone <span className="text-red-500">*</span>
                       </label>
                       <input
                         value={form.phone}
                         onChange={(e) => setForm((f) => ({ ...f, phone: formatPhone(e.target.value) }))}
                         placeholder="(00) 00000-0000"
                         className="w-full px-3 py-2.5 border border-slate-200 rounded-lg tabular-nums focus:border-blue-500 focus:ring-2 focus:ring-blue-500/15 outline-none"
+                        required
                       />
                     </div>
 
                     {/* 5. Cidade */}
                     <div>
                       <label className="block text-xs font-semibold text-slate-600 mb-1">
-                        Cidade
+                        Cidade <span className="text-red-500">*</span>
                       </label>
                       {cities.length > 0 ? (
                         <select
                           value={form.city}
                           onChange={(e) => setForm((f) => ({ ...f, city: e.target.value }))}
                           className="w-full px-3 py-2.5 border border-slate-200 rounded-lg bg-white focus:border-blue-500 focus:ring-2 focus:ring-blue-500/15 outline-none"
+                          required
                         >
                           <option value="">Selecione...</option>
                           {cities.map((c) => (
@@ -682,6 +771,7 @@ export default function PCDCondutores({ user }: Props) {
                           value={form.city}
                           onChange={(e) => setForm((f) => ({ ...f, city: e.target.value }))}
                           className="w-full px-3 py-2.5 border border-slate-200 rounded-lg focus:border-blue-500 focus:ring-2 focus:ring-blue-500/15 outline-none"
+                          required
                         />
                       )}
                     </div>
@@ -690,15 +780,16 @@ export default function PCDCondutores({ user }: Props) {
 
                 {activeTab === 'veiculo' && (
                   <>
-                    {/* 6. Categoria */}
+                    {/* 6. Categoria pretendida */}
                     <div>
                       <label className="block text-xs font-semibold text-slate-600 mb-1">
-                        Categoria
+                        Categoria pretendida <span className="text-red-500">*</span>
                       </label>
                       <select
                         value={form.intendedCategory}
                         onChange={(e) => setForm((f) => ({ ...f, intendedCategory: e.target.value }))}
                         className="w-full px-3 py-2.5 border border-slate-200 rounded-lg bg-white focus:border-blue-500 focus:ring-2 focus:ring-blue-500/15 outline-none"
+                        required
                       >
                         <option value="A">A</option>
                         <option value="B">B</option>
@@ -712,26 +803,28 @@ export default function PCDCondutores({ user }: Props) {
                     {/* 7. Restrição da CNH */}
                     <div>
                       <label className="block text-xs font-semibold text-slate-600 mb-1">
-                        Restrição da CNH
+                        Restrição da CNH <span className="text-red-500">*</span>
                       </label>
                       <input
                         value={form.cnhRestriction}
                         onChange={(e) => setForm((f) => ({ ...f, cnhRestriction: e.target.value }))}
                         placeholder="Ex.: A, C, D"
                         className="w-full px-3 py-2.5 border border-slate-200 rounded-lg uppercase focus:border-blue-500 focus:ring-2 focus:ring-blue-500/15 outline-none"
+                        required
                       />
                     </div>
 
                     {/* 8. Placa do veículo */}
                     <div>
                       <label className="block text-xs font-semibold text-slate-600 mb-1">
-                        Placa do veículo
+                        Placa do veículo <span className="text-red-500">*</span>
                       </label>
                       <input
                         value={form.vehiclePlate}
                         onChange={(e) => setForm((f) => ({ ...f, vehiclePlate: e.target.value }))}
                         placeholder="ABC1D23"
                         className="w-full px-3 py-2.5 border border-slate-200 rounded-lg uppercase font-mono focus:border-blue-500 focus:ring-2 focus:ring-blue-500/15 outline-none"
+                        required
                       />
                     </div>
 
