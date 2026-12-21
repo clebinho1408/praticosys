@@ -44,7 +44,7 @@ const App: React.FC = () => {
     const first = allowedModules[0];
     if (first === 'cnh') return '/admin/cnhdobrasil/candidatos';
     if (first === 'cfc') return '/admin/cfc/agendamentos';
-    if (first === 'pcd') return '/admin/pcd/candidatos';
+    if (first === 'pcd') return '/admin/pcd/condutores';
     return '/admin/dashboard';
   };
   const protectModule = (module: OperatorModule, element: React.ReactElement) =>
@@ -144,14 +144,15 @@ const App: React.FC = () => {
                     {/* Prova Prática PCD — rotas em PT-BR                    */}
                     {/* ══════════════════════════════════════════════════════ */}
                     <Route path="pcd/dashboard"    element={protectModule('pcd', <ProvaPraticaPCD user={auth.user} view="dashboard" />)} />
-                    <Route path="pcd/agendamentos" element={protectModule('pcd', <ProvaPraticaPCD user={auth.user} view="scheduling" />)} />
-                    <Route path="pcd/candidatos"   element={protectModule('pcd', <ProvaPraticaPCD user={auth.user} view="requests" />)} />
+                    <Route path="pcd/condutores"   element={protectModule('pcd', <ProvaPraticaPCD user={auth.user} view="condutores" />)} />
                     <Route path="pcd/relatorios"   element={protectModule('pcd', <ProvaPraticaPCDReport user={auth.user} />)} />
                     {/* Aliases legados */}
-                    <Route path="dashboard/pcd"  element={protectModule('pcd', <Navigate to="/admin/pcd/dashboard"    replace />)} />
-                    <Route path="requests/pcd"   element={protectModule('pcd', <Navigate to="/admin/pcd/candidatos"   replace />)} />
-                    <Route path="scheduling/pcd" element={protectModule('pcd', <Navigate to="/admin/pcd/agendamentos" replace />)} />
-                    <Route path="reports/pcd"    element={protectModule('pcd', <Navigate to="/admin/pcd/relatorios"   replace />)} />
+                    <Route path="pcd/candidatos"   element={protectModule('pcd', <Navigate to="/admin/pcd/condutores" replace />)} />
+                    <Route path="pcd/agendamentos" element={protectModule('pcd', <Navigate to="/admin/pcd/condutores" replace />)} />
+                    <Route path="dashboard/pcd"    element={protectModule('pcd', <Navigate to="/admin/pcd/dashboard"  replace />)} />
+                    <Route path="requests/pcd"     element={protectModule('pcd', <Navigate to="/admin/pcd/condutores" replace />)} />
+                    <Route path="scheduling/pcd"   element={protectModule('pcd', <Navigate to="/admin/pcd/condutores" replace />)} />
+                    <Route path="reports/pcd"      element={protectModule('pcd', <Navigate to="/admin/pcd/relatorios" replace />)} />
 
                     {/* Cadastros - ADMIN completo; SUPERVISOR somente Instrutores */}
                     <Route

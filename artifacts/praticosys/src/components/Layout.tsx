@@ -206,8 +206,7 @@ const Layout: React.FC<LayoutProps> = ({ children, user, onLogout }) => {
            label: 'Exame Prático PCD',
            subItems: [
              { label: 'Dashboard',    path: '/admin/pcd/dashboard',    icon: LayoutDashboard },
-             { label: 'Agendamentos', path: '/admin/pcd/agendamentos', icon: CalendarCheck },
-             { label: 'Candidatos',   path: '/admin/pcd/candidatos',   icon: FileText },
+             { label: 'Condutores',   path: '/admin/pcd/condutores',   icon: FileText },
              { label: 'Relatórios',   path: '/admin/pcd/relatorios',   icon: BarChart3 }
            ]
          });
@@ -410,8 +409,7 @@ const Layout: React.FC<LayoutProps> = ({ children, user, onLogout }) => {
                          location.pathname.includes('cfc/agendamentos') ? (user.role === UserRole.SCHOOL ? 'Exame Prático CFC — Pedidos' : 'Exame Prático CFC — Agendamentos') :
                          location.pathname.includes('cfc/relatorios') ? 'Exame Prático CFC — Relatórios' :
                          location.pathname.includes('cfc/dashboard') ? 'Exame Prático CFC — Dashboard' :
-                         location.pathname.includes('pcd/agendamentos') ? 'Exame Prático PCD — Agendamentos' :
-                         location.pathname.includes('pcd/candidatos') ? 'Exame Prático PCD — Candidatos' :
+                         location.pathname.includes('pcd/condutores') ? 'Exame Prático PCD — Condutores' :
                          location.pathname.includes('pcd/relatorios') ? 'Exame Prático PCD — Relatórios' :
                          location.pathname.includes('pcd/dashboard') ? 'Exame Prático PCD — Dashboard' :
                          location.pathname.includes('cadastros') || location.pathname.includes('usuarios') ? 'Administração' :

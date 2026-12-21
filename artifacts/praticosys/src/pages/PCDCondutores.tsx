@@ -1,0 +1,754 @@
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import {
+  Accessibility,
+  AlertTriangle,
+  Edit2,
+  Loader2,
+  Plus,
+  Search,
+  Trash2,
+  X,
+} from 'lucide-react';
+import { api } from '../services/api';
+import {
+  City,
+  ExamRequest,
+  ExamStatus,
+  ExamType,
+  RequestSource,
+  RequestType,
+  User,
+  UserRole,
+} from '../types';
+
+interface Props {
+  user: User;
+}
+
+interface CondutorFormState {
+  studentName: string;
+  socialName: string;
+  cpf: string;
+  phone: string;
+  email: string;
+  city: string;
+  intendedCategory: string;
+  disabilityType: string;
+  specialNeeds: string;
+  cnhRestriction: string;
+  instructor: string;
+  vehiclePlate: string;
+  status: ExamStatus;
+  observation: string;
+}
+
+const EMPTY_FORM: CondutorFormState = {
+  studentName: '',
+  socialName: '',
+  cpf: '',
+  phone: '',
+  email: '',
+  city: '',
+  intendedCategory: 'B',
+  disabilityType: '',
+  specialNeeds: '',
+  cnhRestriction: '',
+  instructor: '',
+  vehiclePlate: '',
+  status: ExamStatus.IN_ANALYSIS,
+  observation: '',
+};
+
+const STATUS_LABELS: Record<ExamStatus, { label: string; textClass: string }> = {
+  [ExamStatus.IN_ANALYSIS]: { label: 'Em análise', textClass: 'text-amber-700' },
+  [ExamStatus.WAITING_SCHEDULING]: { label: 'Aguardando agendamento', textClass: 'text-blue-700' },
+  [ExamStatus.SCHEDULED]: { label: 'Agendado', textClass: 'text-indigo-700' },
+  [ExamStatus.WAITING_RESULT]: { label: 'Aguardando resultado', textClass: 'text-slate-700' },
+  [ExamStatus.RETEST]: { label: 'Reteste', textClass: 'text-orange-700' },
+  [ExamStatus.DONE]: { label: 'Realizado', textClass: 'text-green-700' },
+  [ExamStatus.CANCELLED]: { label: 'Cancelado', textClass: 'text-red-700' },
+};
+
+const formatCpf = (value: string): string => {
+  const digits = value.replace(/\D/g, '').slice(0, 11);
+  if (digits.length <= 3) return digits;
+  if (digits.length <= 6) return `${digits.slice(0, 3)}.${digits.slice(3)}`;
+  if (digits.length <= 9) return `${digits.slice(0, 3)}.${digits.slice(3, 6)}.${digits.slice(6)}`;
+  return `${digits.slice(0, 3)}.${digits.slice(3, 6)}.${digits.slice(6, 9)}-${digits.slice(9)}`;
+};
+
+const formatDateShort = (value?: string): string => {
+  if (!value) return '-';
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return '-';
+  return date.toLocaleDateString('pt-BR', { day: '2-digit', month: '2-digit', year: 'numeric' });
+};
+
+const isPcdRecord = (req: ExamRequest): boolean =>
+  req.modulo ? req.modulo === 'PCD' : req.examType === ExamType.PCD || req.schoolId === 'PCD';
+
+/**
+ * Página exclusiva e independente do módulo Exame Prático PCD — Condutores.
+ * Opera exclusivamente sobre a tabela dedicada `solicitacoes_pcd` (modulo = 'PCD'),
+ * sem compartilhar tela com CNH do Brasil / CFC e sem vínculo com bancas.
+ */
+export default function PCDCondutores({ user }: Props) {
+  const [condutores, setCondutores] = useState<ExamRequest[]>([]);
+  const [cities, setCities] = useState<City[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
+
+  const [search, setSearch] = useState('');
+  const [statusFilter, setStatusFilter] = useState<string>('ALL');
+
+  const [isModalOpen, setIsModalOpen] = useState(false);
+  const [editingRecord, setEditingRecord] = useState<ExamRequest | null>(null);
+  const [form, setForm] = useState<CondutorFormState>(EMPTY_FORM);
+  const [saving, setSaving] = useState(false);
+  const [formError, setFormError] = useState<string | null>(null);
+
+  const [deleteTarget, setDeleteTarget] = useState<ExamRequest | null>(null);
+  const [deleting, setDeleting] = useState(false);
+
+  const canDelete = user.role === UserRole.ADMIN;
+  const canEdit =
+    user.role === UserRole.ADMIN ||
+    user.role === UserRole.SUPERVISOR ||
+    user.role === UserRole.OPERATOR;
+
+  const fetchData = useCallback(async () => {
+    setLoading(true);
+    setLoadError(null);
+    try {
+      const [allRequests, allCities] = await Promise.all([
+        api.getRequests(),
+        api.getCities().catch(() => [] as City[]),
+      ]);
+      const onlyPcd = (Array.isArray(allRequests) ? allRequests : [])
+        .filter(isPcdRecord)
+        .sort((a, b) => new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime());
+      setCondutores(onlyPcd);
+      setCities(Array.isArray(allCities) ? allCities : []);
+    } catch (err: any) {
+      setLoadError(err?.message || 'Não foi possível carregar os condutores PCD.');
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void fetchData();
+  }, [fetchData]);
+
+  const filteredCondutores = useMemo(() => {
+    const term = search.trim().toLowerCase();
+    const digits = search.replace(/\D/g, '');
+    return condutores.filter((c) => {
+      if (statusFilter !== 'ALL' && c.status !== statusFilter) return false;
+      if (!term) return true;
+      const haystack = [
+        c.studentName,
+        c.socialName,
+        c.city,
+        c.disabilityType,
+        c.specialNeeds,
+        c.instructor,
+        c.vehiclePlate,
+      ]
+        .filter(Boolean)
+        .join(' ')
+        .toLowerCase();
+      const cpfDigits = String(c.cpf || '').replace(/\D/g, '');
+      return haystack.includes(term) || (digits.length > 0 && cpfDigits.includes(digits));
+    });
+  }, [condutores, search, statusFilter]);
+
+  const counts = useMemo(() => {
+    const total = condutores.length;
+    const active = condutores.filter(
+      (c) => c.status !== ExamStatus.DONE && c.status !== ExamStatus.CANCELLED,
+    ).length;
+    const done = condutores.filter((c) => c.status === ExamStatus.DONE).length;
+    return { total, active, done };
+  }, [condutores]);
+
+  const openCreateModal = () => {
+    setEditingRecord(null);
+    setForm(EMPTY_FORM);
+    setFormError(null);
+    setIsModalOpen(true);
+  };
+
+  const openEditModal = (record: ExamRequest) => {
+    setEditingRecord(record);
+    setForm({
+      studentName: record.studentName || '',
+      socialName: record.socialName || '',
+      cpf: formatCpf(record.cpf || ''),
+      phone: record.phone || '',
+      email: record.email || '',
+      city: record.city || '',
+      intendedCategory: record.intendedCategory || 'B',
+      disabilityType: record.disabilityType || '',
+      specialNeeds: record.specialNeeds || '',
+      cnhRestriction: record.cnhRestriction || '',
+      instructor: record.instructor || '',
+      vehiclePlate: record.vehiclePlate || '',
+      status: record.status || ExamStatus.IN_ANALYSIS,
+      observation: record.observation || '',
+    });
+    setFormError(null);
+    setIsModalOpen(true);
+  };
+
+  const closeModal = () => {
+    if (saving) return;
+    setIsModalOpen(false);
+    setEditingRecord(null);
+    setFormError(null);
+  };
+
+  const handleSave = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!canEdit || saving) return;
+
+    const cleanName = form.studentName.trim().toUpperCase();
+    const cleanCpf = form.cpf.replace(/\D/g, '');
+    if (!cleanName) {
+      setFormError('Informe o nome completo do condutor.');
+      return;
+    }
+    if (cleanCpf.length > 0 && cleanCpf.length !== 11) {
+      setFormError('CPF inválido. Informe os 11 dígitos.');
+      return;
+    }
+
+    setSaving(true);
+    setFormError(null);
+
+    const payload: Partial<ExamRequest> = {
+      studentName: cleanName,
+      socialName: form.socialName.trim().toUpperCase() || undefined,
+      cpf: cleanCpf ? formatCpf(cleanCpf) : undefined,
+      phone: form.phone.trim() || undefined,
+      email: form.email.trim() || undefined,
+      city: form.city.trim() || undefined,
+      intendedCategory: form.intendedCategory || 'B',
+      disabilityType: form.disabilityType.trim() || undefined,
+      specialNeeds: form.specialNeeds.trim() || undefined,
+      cnhRestriction: form.cnhRestriction.trim().toUpperCase() || undefined,
+      instructor: form.instructor.trim().toUpperCase() || undefined,
+      vehiclePlate: form.vehiclePlate.trim().toUpperCase() || undefined,
+      status: form.status,
+      observation: form.observation.trim() || undefined,
+      examType: ExamType.PCD,
+      modulo: 'PCD',
+      source: RequestSource.STUDENT_DIRECT,
+      schoolId: 'PCD',
+      requestType: editingRecord?.requestType || RequestType.EXTRA,
+    };
+
+    try {
+      if (editingRecord) {
+        await api.updateRequest(editingRecord.id, payload);
+      } else {
+        await api.createRequest(payload);
+      }
+      setIsModalOpen(false);
+      setEditingRecord(null);
+      await fetchData();
+    } catch (err: any) {
+      setFormError(err?.message || 'Não foi possível salvar o condutor.');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleConfirmDelete = async () => {
+    if (!deleteTarget || deleting) return;
+    setDeleting(true);
+    try {
+      await api.deleteRequest(deleteTarget.id);
+      setDeleteTarget(null);
+      await fetchData();
+    } catch (err: any) {
+      setLoadError(err?.message || 'Não foi possível excluir o condutor.');
+      setDeleteTarget(null);
+    } finally {
+      setDeleting(false);
+    }
+  };
+
+  return (
+    <div className="space-y-6">
+      {/* Cabeçalho e resumo numérico */}
+      <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 pb-5 border-b border-slate-200">
+        <div>
+          <h1 className="text-2xl font-bold text-slate-900 tracking-tight flex items-center gap-2.5">
+            <Accessibility className="h-6 w-6 text-blue-600 shrink-0" />
+            Condutores PCD
+          </h1>
+          <div className="mt-1.5 flex items-center flex-wrap gap-x-3 gap-y-1 text-xs text-slate-500 tabular-nums">
+            <span>
+              <strong className="text-slate-800">{counts.total}</strong> cadastrado{counts.total === 1 ? '' : 's'}
+            </span>
+            <span className="text-slate-300" aria-hidden="true">·</span>
+            <span>
+              <strong className="text-slate-800">{counts.active}</strong> em andamento
+            </span>
+            <span className="text-slate-300" aria-hidden="true">·</span>
+            <span>
+              <strong className="text-slate-800">{counts.done}</strong> realizado{counts.done === 1 ? '' : 's'}
+            </span>
+          </div>
+        </div>
+
+        {canEdit && (
+          <button
+            onClick={openCreateModal}
+            className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-lg bg-blue-600 text-white text-sm font-semibold hover:bg-blue-700 transition-colors whitespace-nowrap shrink-0"
+          >
+            <Plus className="h-4 w-4 shrink-0" /> Novo Condutor
+          </button>
+        )}
+      </div>
+
+      {/* Barra de busca e filtro */}
+      <div className="flex flex-col sm:flex-row gap-3">
+        <div className="relative flex-1">
+          <Search className="absolute left-3.5 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-400" />
+          <input
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            placeholder="Buscar por nome, CPF, cidade ou tipo de deficiência..."
+            className="w-full pl-10 pr-4 py-2.5 bg-white border border-slate-200 rounded-lg text-sm text-slate-800 placeholder:text-slate-400 focus:border-blue-500 focus:ring-2 focus:ring-blue-500/15 outline-none transition-colors"
+          />
+        </div>
+        <select
+          value={statusFilter}
+          onChange={(e) => setStatusFilter(e.target.value)}
+          className="px-3.5 py-2.5 bg-white border border-slate-200 rounded-lg text-sm text-slate-700 focus:border-blue-500 focus:ring-2 focus:ring-blue-500/15 outline-none transition-colors sm:w-56"
+        >
+          <option value="ALL">Todos os status</option>
+          {Object.entries(STATUS_LABELS).map(([value, info]) => (
+            <option key={value} value={value}>
+              {info.label}
+            </option>
+          ))}
+        </select>
+      </div>
+
+      {loadError && (
+        <div className="px-4 py-3 rounded-lg bg-red-50 border border-red-200 text-red-700 text-sm">
+          {loadError}
+        </div>
+      )}
+
+      {/* Tabela principal */}
+      <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+        {loading ? (
+          <div className="py-16 flex items-center justify-center gap-2 text-sm text-slate-500">
+            <Loader2 className="h-4 w-4 animate-spin" /> Carregando condutores...
+          </div>
+        ) : filteredCondutores.length === 0 ? (
+          <div className="py-16 px-6 text-center space-y-3">
+            <p className="text-sm font-medium text-slate-700">
+              {condutores.length === 0
+                ? 'Nenhum condutor cadastrado no módulo Exame Prático PCD.'
+                : 'Nenhum condutor encontrado para os filtros atuais.'}
+            </p>
+            {condutores.length === 0 && canEdit && (
+              <button
+                onClick={openCreateModal}
+                className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-blue-600 text-white text-xs font-semibold hover:bg-blue-700 transition-colors"
+              >
+                <Plus className="h-3.5 w-3.5" /> Cadastrar primeiro condutor
+              </button>
+            )}
+          </div>
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="w-full text-left border-collapse">
+              <thead>
+                <tr className="border-b border-slate-200 bg-slate-50/70 text-xs font-semibold text-slate-500">
+                  <th className="px-5 py-3">Condutor</th>
+                  <th className="px-5 py-3">CPF</th>
+                  <th className="px-5 py-3">Cidade</th>
+                  <th className="px-5 py-3">Categoria</th>
+                  <th className="px-5 py-3">Deficiência / Restrição</th>
+                  <th className="px-5 py-3">Status</th>
+                  <th className="px-5 py-3">Cadastro</th>
+                  <th className="px-5 py-3 text-right">Ações</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100 text-sm">
+                {filteredCondutores.map((item) => {
+                  const displayName = (item.socialName || item.studentName || '-').toUpperCase();
+                  const statusMeta = STATUS_LABELS[item.status] || {
+                    label: item.status || '-',
+                    textClass: 'text-slate-600',
+                  };
+                  return (
+                    <tr key={item.id} className="hover:bg-slate-50/70 transition-colors">
+                      <td className="px-5 py-3.5">
+                        <div className="font-semibold text-slate-900">{displayName}</div>
+                        {item.phone && (
+                          <div className="text-xs text-slate-500 tabular-nums mt-0.5">
+                            {item.phone}
+                          </div>
+                        )}
+                      </td>
+                      <td className="px-5 py-3.5 font-mono tabular-nums text-xs text-slate-700 whitespace-nowrap">
+                        {item.cpf ? formatCpf(item.cpf) : '-'}
+                      </td>
+                      <td className="px-5 py-3.5 text-slate-700 whitespace-nowrap">
+                        {item.city || '-'}
+                      </td>
+                      <td className="px-5 py-3.5 font-semibold text-slate-800 whitespace-nowrap">
+                        {item.intendedCategory || '-'}
+                      </td>
+                      <td className="px-5 py-3.5 text-xs text-slate-600">
+                        <div className="truncate max-w-[220px]">
+                          {item.disabilityType || '-'}
+                        </div>
+                        {item.cnhRestriction && (
+                          <div className="text-slate-400 truncate max-w-[220px] mt-0.5">
+                            Rest.: {item.cnhRestriction}
+                          </div>
+                        )}
+                      </td>
+                      <td className={`px-5 py-3.5 text-xs font-semibold whitespace-nowrap ${statusMeta.textClass}`}>
+                        {statusMeta.label}
+                      </td>
+                      <td className="px-5 py-3.5 text-xs text-slate-500 tabular-nums whitespace-nowrap">
+                        {formatDateShort(item.createdAt)}
+                      </td>
+                      <td className="px-5 py-3.5 text-right whitespace-nowrap">
+                        <div className="inline-flex items-center gap-1">
+                          {canEdit && (
+                            <button
+                              onClick={() => openEditModal(item)}
+                              className="p-2 rounded-lg text-slate-500 hover:text-blue-600 hover:bg-blue-50 transition-colors"
+                              title="Editar condutor"
+                            >
+                              <Edit2 className="h-4 w-4" />
+                            </button>
+                          )}
+                          {canDelete && (
+                            <button
+                              onClick={() => setDeleteTarget(item)}
+                              className="p-2 rounded-lg text-slate-500 hover:text-red-600 hover:bg-red-50 transition-colors"
+                              title="Excluir condutor"
+                            >
+                              <Trash2 className="h-4 w-4" />
+                            </button>
+                          )}
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </div>
+
+      {/* Modal Novo / Editar Condutor */}
+      {isModalOpen && (
+        <div
+          className="fixed inset-0 bg-slate-900/50 backdrop-blur-[1px] z-[80] flex items-center justify-center p-4"
+          onClick={closeModal}
+        >
+          <div
+            className="bg-white rounded-xl shadow-2xl border border-slate-200 w-full max-w-2xl max-h-[90vh] flex flex-col overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="px-6 py-4 bg-blue-50 border-b border-blue-200 text-black flex items-center justify-between shrink-0">
+              <div className="flex items-center gap-2">
+                <Accessibility className="h-5 w-5 text-black shrink-0" />
+                <h3 className="text-lg font-bold text-black">
+                  {editingRecord ? 'Editar Condutor PCD' : 'Novo Condutor PCD'}
+                </h3>
+              </div>
+              <button
+                onClick={closeModal}
+                className="p-1.5 -mr-1.5 rounded-lg text-black/70 hover:text-black hover:bg-blue-100 transition-colors"
+                title="Fechar"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+
+            <form onSubmit={handleSave} className="flex flex-col min-h-0 flex-1">
+              <div className="p-6 space-y-4 overflow-y-auto text-sm">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  <div className="sm:col-span-2">
+                    <label className="block text-xs font-semibold text-slate-600 mb-1">
+                      Nome completo <span className="text-red-500">*</span>
+                    </label>
+                    <input
+                      value={form.studentName}
+                      onChange={(e) => setForm((f) => ({ ...f, studentName: e.target.value }))}
+                      className="w-full px-3 py-2 border border-slate-200 rounded-lg focus:border-blue-500 focus:ring-2 focus:ring-blue-500/15 outline-none uppercase"
+                      required
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-600 mb-1">
+                      Nome social
+                    </label>
+                    <input
+                      value={form.socialName}
+                      onChange={(e) => setForm((f) => ({ ...f, socialName: e.target.value }))}
+                      className="w-full px-3 py-2 border border-slate-200 rounded-lg focus:border-blue-500 focus:ring-2 focus:ring-blue-500/15 outline-none uppercase"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-600 mb-1">
+                      CPF
+                    </label>
+                    <input
+                      value={form.cpf}
+                      onChange={(e) => setForm((f) => ({ ...f, cpf: formatCpf(e.target.value) }))}
+                      placeholder="000.000.000-00"
+                      className="w-full px-3 py-2 border border-slate-200 rounded-lg font-mono tabular-nums focus:border-blue-500 focus:ring-2 focus:ring-blue-500/15 outline-none"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-600 mb-1">
+                      Telefone
+                    </label>
+                    <input
+                      value={form.phone}
+                      onChange={(e) => setForm((f) => ({ ...f, phone: e.target.value }))}
+                      className="w-full px-3 py-2 border border-slate-200 rounded-lg tabular-nums focus:border-blue-500 focus:ring-2 focus:ring-blue-500/15 outline-none"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-600 mb-1">
+                      E-mail
+                    </label>
+                    <input
+                      type="email"
+                      value={form.email}
+                      onChange={(e) => setForm((f) => ({ ...f, email: e.target.value }))}
+                      className="w-full px-3 py-2 border border-slate-200 rounded-lg focus:border-blue-500 focus:ring-2 focus:ring-blue-500/15 outline-none"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-600 mb-1">
+                      Cidade
+                    </label>
+                    {cities.length > 0 ? (
+                      <select
+                        value={form.city}
+                        onChange={(e) => setForm((f) => ({ ...f, city: e.target.value }))}
+                        className="w-full px-3 py-2 border border-slate-200 rounded-lg bg-white focus:border-blue-500 focus:ring-2 focus:ring-blue-500/15 outline-none"
+                      >
+                        <option value="">Selecione...</option>
+                        {cities.map((c) => (
+                          <option key={c.id} value={c.name}>
+                            {c.name}
+                          </option>
+                        ))}
+                      </select>
+                    ) : (
+                      <input
+                        value={form.city}
+                        onChange={(e) => setForm((f) => ({ ...f, city: e.target.value }))}
+                        className="w-full px-3 py-2 border border-slate-200 rounded-lg focus:border-blue-500 focus:ring-2 focus:ring-blue-500/15 outline-none"
+                      />
+                    )}
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-600 mb-1">
+                      Categoria pretendida
+                    </label>
+                    <select
+                      value={form.intendedCategory}
+                      onChange={(e) => setForm((f) => ({ ...f, intendedCategory: e.target.value }))}
+                      className="w-full px-3 py-2 border border-slate-200 rounded-lg bg-white focus:border-blue-500 focus:ring-2 focus:ring-blue-500/15 outline-none"
+                    >
+                      <option value="A">A</option>
+                      <option value="B">B</option>
+                      <option value="AB">AB</option>
+                      <option value="C">C</option>
+                      <option value="D">D</option>
+                      <option value="E">E</option>
+                    </select>
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-600 mb-1">
+                      Tipo de deficiência
+                    </label>
+                    <input
+                      value={form.disabilityType}
+                      onChange={(e) => setForm((f) => ({ ...f, disabilityType: e.target.value }))}
+                      className="w-full px-3 py-2 border border-slate-200 rounded-lg focus:border-blue-500 focus:ring-2 focus:ring-blue-500/15 outline-none"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-600 mb-1">
+                      Restrição da CNH
+                    </label>
+                    <input
+                      value={form.cnhRestriction}
+                      onChange={(e) => setForm((f) => ({ ...f, cnhRestriction: e.target.value }))}
+                      placeholder="Ex.: A, C, D"
+                      className="w-full px-3 py-2 border border-slate-200 rounded-lg uppercase focus:border-blue-500 focus:ring-2 focus:ring-blue-500/15 outline-none"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-600 mb-1">
+                      Instrutor
+                    </label>
+                    <input
+                      value={form.instructor}
+                      onChange={(e) => setForm((f) => ({ ...f, instructor: e.target.value }))}
+                      className="w-full px-3 py-2 border border-slate-200 rounded-lg uppercase focus:border-blue-500 focus:ring-2 focus:ring-blue-500/15 outline-none"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-600 mb-1">
+                      Placa do veículo
+                    </label>
+                    <input
+                      value={form.vehiclePlate}
+                      onChange={(e) => setForm((f) => ({ ...f, vehiclePlate: e.target.value }))}
+                      className="w-full px-3 py-2 border border-slate-200 rounded-lg uppercase font-mono focus:border-blue-500 focus:ring-2 focus:ring-blue-500/15 outline-none"
+                    />
+                  </div>
+
+                  <div className="sm:col-span-2">
+                    <label className="block text-xs font-semibold text-slate-600 mb-1">
+                      Necessidades especiais / adaptações
+                    </label>
+                    <input
+                      value={form.specialNeeds}
+                      onChange={(e) => setForm((f) => ({ ...f, specialNeeds: e.target.value }))}
+                      className="w-full px-3 py-2 border border-slate-200 rounded-lg focus:border-blue-500 focus:ring-2 focus:ring-blue-500/15 outline-none"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-600 mb-1">
+                      Status
+                    </label>
+                    <select
+                      value={form.status}
+                      onChange={(e) => setForm((f) => ({ ...f, status: e.target.value as ExamStatus }))}
+                      className="w-full px-3 py-2 border border-slate-200 rounded-lg bg-white focus:border-blue-500 focus:ring-2 focus:ring-blue-500/15 outline-none"
+                    >
+                      {Object.entries(STATUS_LABELS).map(([value, info]) => (
+                        <option key={value} value={value}>
+                          {info.label}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div className="sm:col-span-2">
+                    <label className="block text-xs font-semibold text-slate-600 mb-1">
+                      Observações
+                    </label>
+                    <textarea
+                      value={form.observation}
+                      onChange={(e) => setForm((f) => ({ ...f, observation: e.target.value }))}
+                      rows={3}
+                      className="w-full px-3 py-2 border border-slate-200 rounded-lg focus:border-blue-500 focus:ring-2 focus:ring-blue-500/15 outline-none resize-none"
+                    />
+                  </div>
+                </div>
+
+                {formError && (
+                  <div className="px-4 py-2.5 rounded-lg bg-red-50 border border-red-200 text-red-700 text-xs font-medium">
+                    {formError}
+                  </div>
+                )}
+              </div>
+
+              <div className="px-6 py-4 bg-slate-50/70 border-t border-slate-200 flex items-center justify-end gap-3 shrink-0">
+                <button
+                  type="button"
+                  onClick={closeModal}
+                  className="px-4 py-2 rounded-lg bg-white border border-slate-300 text-slate-700 text-sm font-semibold hover:bg-slate-50 transition-colors"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="submit"
+                  disabled={saving}
+                  className="px-5 py-2 rounded-lg bg-blue-600 text-white text-sm font-semibold hover:bg-blue-700 transition-colors inline-flex items-center gap-2 disabled:opacity-60"
+                >
+                  {saving && <Loader2 className="h-4 w-4 animate-spin" />}
+                  {editingRecord ? 'Salvar alterações' : 'Cadastrar condutor'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Modal de confirmação de exclusão */}
+      {deleteTarget && (
+        <div
+          className="fixed inset-0 bg-slate-900/55 backdrop-blur-[1px] z-[90] flex items-center justify-center p-4"
+          onClick={() => !deleting && setDeleteTarget(null)}
+        >
+          <div
+            className="bg-white rounded-xl shadow-2xl border border-slate-200 w-full max-w-sm overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="px-6 py-4 bg-red-50 border-b border-red-200 text-black flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <AlertTriangle className="h-4 w-4 text-black shrink-0" />
+                <h4 className="text-base font-bold text-black">Excluir condutor</h4>
+              </div>
+              <button
+                onClick={() => !deleting && setDeleteTarget(null)}
+                className="p-1.5 -mr-1.5 rounded-lg text-black/70 hover:text-black hover:bg-red-100 transition-colors"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <div className="p-6 text-sm text-slate-600">
+              Tem certeza que deseja excluir{' '}
+              <strong className="text-slate-900 uppercase">
+                {deleteTarget.socialName || deleteTarget.studentName}
+              </strong>
+              ? Esta ação não pode ser desfeita.
+            </div>
+            <div className="px-6 py-4 bg-slate-50/70 border-t border-slate-200 flex items-center gap-3">
+              <button
+                onClick={() => setDeleteTarget(null)}
+                disabled={deleting}
+                className="flex-1 py-2 px-4 bg-white border border-slate-300 text-slate-700 text-sm font-semibold rounded-lg hover:bg-slate-50 transition-colors"
+              >
+                Cancelar
+              </button>
+              <button
+                onClick={() => void handleConfirmDelete()}
+                disabled={deleting}
+                className="flex-1 py-2 px-4 bg-red-600 text-white text-sm font-semibold rounded-lg hover:bg-red-700 transition-colors inline-flex items-center justify-center gap-2 disabled:opacity-60"
+              >
+                {deleting && <Loader2 className="h-4 w-4 animate-spin" />}
+                Excluir
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
