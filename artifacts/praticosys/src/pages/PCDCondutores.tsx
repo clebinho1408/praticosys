@@ -2,11 +2,13 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Accessibility,
   AlertTriangle,
+  Car,
   Edit2,
   Loader2,
   Plus,
   Search,
   Trash2,
+  User as UserIcon,
   X,
 } from 'lucide-react';
 import { api } from '../services/api';
@@ -25,37 +27,29 @@ interface Props {
   user: User;
 }
 
+type ModalTab = 'dados' | 'veiculo';
+
 interface CondutorFormState {
-  studentName: string;
-  socialName: string;
+  status: ExamStatus;
   cpf: string;
+  studentName: string;
   phone: string;
-  email: string;
   city: string;
   intendedCategory: string;
-  disabilityType: string;
-  specialNeeds: string;
   cnhRestriction: string;
-  instructor: string;
   vehiclePlate: string;
-  status: ExamStatus;
   observation: string;
 }
 
 const EMPTY_FORM: CondutorFormState = {
-  studentName: '',
-  socialName: '',
+  status: ExamStatus.IN_ANALYSIS,
   cpf: '',
+  studentName: '',
   phone: '',
-  email: '',
   city: '',
   intendedCategory: 'B',
-  disabilityType: '',
-  specialNeeds: '',
   cnhRestriction: '',
-  instructor: '',
   vehiclePlate: '',
-  status: ExamStatus.IN_ANALYSIS,
   observation: '',
 };
 
@@ -75,6 +69,16 @@ const formatCpf = (value: string): string => {
   if (digits.length <= 6) return `${digits.slice(0, 3)}.${digits.slice(3)}`;
   if (digits.length <= 9) return `${digits.slice(0, 3)}.${digits.slice(3, 6)}.${digits.slice(6)}`;
   return `${digits.slice(0, 3)}.${digits.slice(3, 6)}.${digits.slice(6, 9)}-${digits.slice(9)}`;
+};
+
+const formatPhone = (value: string): string => {
+  const digits = value.replace(/\D/g, '').slice(0, 11);
+  if (digits.length <= 2) return digits;
+  if (digits.length <= 6) return `(${digits.slice(0, 2)}) ${digits.slice(2)}`;
+  if (digits.length <= 10) {
+    return `(${digits.slice(0, 2)}) ${digits.slice(2, 6)}-${digits.slice(6)}`;
+  }
+  return `(${digits.slice(0, 2)}) ${digits.slice(2, 7)}-${digits.slice(7)}`;
 };
 
 const formatDateShort = (value?: string): string => {
@@ -102,6 +106,7 @@ export default function PCDCondutores({ user }: Props) {
   const [statusFilter, setStatusFilter] = useState<string>('ALL');
 
   const [isModalOpen, setIsModalOpen] = useState(false);
+  const [activeTab, setActiveTab] = useState<ModalTab>('dados');
   const [editingRecord, setEditingRecord] = useState<ExamRequest | null>(null);
   const [form, setForm] = useState<CondutorFormState>(EMPTY_FORM);
   const [saving, setSaving] = useState(false);
@@ -148,18 +153,19 @@ export default function PCDCondutores({ user }: Props) {
       if (!term) return true;
       const haystack = [
         c.studentName,
-        c.socialName,
         c.city,
-        c.disabilityType,
-        c.specialNeeds,
-        c.instructor,
+        c.cnhRestriction,
         c.vehiclePlate,
       ]
         .filter(Boolean)
         .join(' ')
         .toLowerCase();
       const cpfDigits = String(c.cpf || '').replace(/\D/g, '');
-      return haystack.includes(term) || (digits.length > 0 && cpfDigits.includes(digits));
+      const phoneDigits = String(c.phone || '').replace(/\D/g, '');
+      return (
+        haystack.includes(term) ||
+        (digits.length > 0 && (cpfDigits.includes(digits) || phoneDigits.includes(digits)))
+      );
     });
   }, [condutores, search, statusFilter]);
 
@@ -175,6 +181,7 @@ export default function PCDCondutores({ user }: Props) {
   const openCreateModal = () => {
     setEditingRecord(null);
     setForm(EMPTY_FORM);
+    setActiveTab('dados');
     setFormError(null);
     setIsModalOpen(true);
   };
@@ -182,21 +189,17 @@ export default function PCDCondutores({ user }: Props) {
   const openEditModal = (record: ExamRequest) => {
     setEditingRecord(record);
     setForm({
-      studentName: record.studentName || '',
-      socialName: record.socialName || '',
+      status: record.status || ExamStatus.IN_ANALYSIS,
       cpf: formatCpf(record.cpf || ''),
-      phone: record.phone || '',
-      email: record.email || '',
+      studentName: record.studentName || '',
+      phone: record.phone ? formatPhone(record.phone) : '',
       city: record.city || '',
       intendedCategory: record.intendedCategory || 'B',
-      disabilityType: record.disabilityType || '',
-      specialNeeds: record.specialNeeds || '',
       cnhRestriction: record.cnhRestriction || '',
-      instructor: record.instructor || '',
       vehiclePlate: record.vehiclePlate || '',
-      status: record.status || ExamStatus.IN_ANALYSIS,
       observation: record.observation || '',
     });
+    setActiveTab('dados');
     setFormError(null);
     setIsModalOpen(true);
   };
@@ -214,12 +217,14 @@ export default function PCDCondutores({ user }: Props) {
 
     const cleanName = form.studentName.trim().toUpperCase();
     const cleanCpf = form.cpf.replace(/\D/g, '');
-    if (!cleanName) {
-      setFormError('Informe o nome completo do condutor.');
+    if (cleanCpf.length > 0 && cleanCpf.length !== 11) {
+      setActiveTab('dados');
+      setFormError('CPF inválido. Informe os 11 dígitos.');
       return;
     }
-    if (cleanCpf.length > 0 && cleanCpf.length !== 11) {
-      setFormError('CPF inválido. Informe os 11 dígitos.');
+    if (!cleanName) {
+      setActiveTab('dados');
+      setFormError('Informe o nome completo do condutor.');
       return;
     }
 
@@ -227,19 +232,14 @@ export default function PCDCondutores({ user }: Props) {
     setFormError(null);
 
     const payload: Partial<ExamRequest> = {
-      studentName: cleanName,
-      socialName: form.socialName.trim().toUpperCase() || undefined,
+      status: form.status,
       cpf: cleanCpf ? formatCpf(cleanCpf) : undefined,
+      studentName: cleanName,
       phone: form.phone.trim() || undefined,
-      email: form.email.trim() || undefined,
       city: form.city.trim() || undefined,
       intendedCategory: form.intendedCategory || 'B',
-      disabilityType: form.disabilityType.trim() || undefined,
-      specialNeeds: form.specialNeeds.trim() || undefined,
       cnhRestriction: form.cnhRestriction.trim().toUpperCase() || undefined,
-      instructor: form.instructor.trim().toUpperCase() || undefined,
       vehiclePlate: form.vehiclePlate.trim().toUpperCase() || undefined,
-      status: form.status,
       observation: form.observation.trim() || undefined,
       examType: ExamType.PCD,
       modulo: 'PCD',
@@ -320,7 +320,7 @@ export default function PCDCondutores({ user }: Props) {
           <input
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            placeholder="Buscar por nome, CPF, cidade ou tipo de deficiência..."
+            placeholder="Buscar por nome, CPF, cidade, restrição ou placa..."
             className="w-full pl-10 pr-4 py-2.5 bg-white border border-slate-200 rounded-lg text-sm text-slate-800 placeholder:text-slate-400 focus:border-blue-500 focus:ring-2 focus:ring-blue-500/15 outline-none transition-colors"
           />
         </div>
@@ -371,35 +371,37 @@ export default function PCDCondutores({ user }: Props) {
             <table className="w-full text-left border-collapse">
               <thead>
                 <tr className="border-b border-slate-200 bg-slate-50/70 text-xs font-semibold text-slate-500">
-                  <th className="px-5 py-3">Condutor</th>
+                  <th className="px-5 py-3">Status</th>
                   <th className="px-5 py-3">CPF</th>
+                  <th className="px-5 py-3">Nome completo</th>
+                  <th className="px-5 py-3">Telefone</th>
                   <th className="px-5 py-3">Cidade</th>
                   <th className="px-5 py-3">Categoria</th>
-                  <th className="px-5 py-3">Deficiência / Restrição</th>
-                  <th className="px-5 py-3">Status</th>
+                  <th className="px-5 py-3">Restrição CNH</th>
+                  <th className="px-5 py-3">Placa</th>
                   <th className="px-5 py-3">Cadastro</th>
                   <th className="px-5 py-3 text-right">Ações</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 text-sm">
                 {filteredCondutores.map((item) => {
-                  const displayName = (item.socialName || item.studentName || '-').toUpperCase();
                   const statusMeta = STATUS_LABELS[item.status] || {
                     label: item.status || '-',
                     textClass: 'text-slate-600',
                   };
                   return (
                     <tr key={item.id} className="hover:bg-slate-50/70 transition-colors">
-                      <td className="px-5 py-3.5">
-                        <div className="font-semibold text-slate-900">{displayName}</div>
-                        {item.phone && (
-                          <div className="text-xs text-slate-500 tabular-nums mt-0.5">
-                            {item.phone}
-                          </div>
-                        )}
+                      <td className={`px-5 py-3.5 text-xs font-semibold whitespace-nowrap ${statusMeta.textClass}`}>
+                        {statusMeta.label}
                       </td>
                       <td className="px-5 py-3.5 font-mono tabular-nums text-xs text-slate-700 whitespace-nowrap">
                         {item.cpf ? formatCpf(item.cpf) : '-'}
+                      </td>
+                      <td className="px-5 py-3.5 font-semibold text-slate-900 uppercase">
+                        {item.studentName || '-'}
+                      </td>
+                      <td className="px-5 py-3.5 text-xs text-slate-600 tabular-nums whitespace-nowrap">
+                        {item.phone || '-'}
                       </td>
                       <td className="px-5 py-3.5 text-slate-700 whitespace-nowrap">
                         {item.city || '-'}
@@ -407,18 +409,11 @@ export default function PCDCondutores({ user }: Props) {
                       <td className="px-5 py-3.5 font-semibold text-slate-800 whitespace-nowrap">
                         {item.intendedCategory || '-'}
                       </td>
-                      <td className="px-5 py-3.5 text-xs text-slate-600">
-                        <div className="truncate max-w-[220px]">
-                          {item.disabilityType || '-'}
-                        </div>
-                        {item.cnhRestriction && (
-                          <div className="text-slate-400 truncate max-w-[220px] mt-0.5">
-                            Rest.: {item.cnhRestriction}
-                          </div>
-                        )}
+                      <td className="px-5 py-3.5 text-xs text-slate-600 whitespace-nowrap">
+                        {item.cnhRestriction || '-'}
                       </td>
-                      <td className={`px-5 py-3.5 text-xs font-semibold whitespace-nowrap ${statusMeta.textClass}`}>
-                        {statusMeta.label}
+                      <td className="px-5 py-3.5 font-mono text-xs text-slate-700 uppercase whitespace-nowrap">
+                        {item.vehiclePlate || '-'}
                       </td>
                       <td className="px-5 py-3.5 text-xs text-slate-500 tabular-nums whitespace-nowrap">
                         {formatDateShort(item.createdAt)}
@@ -454,16 +449,17 @@ export default function PCDCondutores({ user }: Props) {
         )}
       </div>
 
-      {/* Modal Novo / Editar Condutor */}
+      {/* Modal Novo / Editar Condutor (somente os 9 campos solicitados, separados em abas) */}
       {isModalOpen && (
         <div
           className="fixed inset-0 bg-slate-900/50 backdrop-blur-[1px] z-[80] flex items-center justify-center p-4"
           onClick={closeModal}
         >
           <div
-            className="bg-white rounded-xl shadow-2xl border border-slate-200 w-full max-w-2xl max-h-[90vh] flex flex-col overflow-hidden"
+            className="bg-white rounded-xl shadow-2xl border border-slate-200 w-full max-w-xl max-h-[90vh] flex flex-col overflow-hidden"
             onClick={(e) => e.stopPropagation()}
           >
+            {/* Cabeçalho */}
             <div className="px-6 py-4 bg-blue-50 border-b border-blue-200 text-black flex items-center justify-between shrink-0">
               <div className="flex items-center gap-2">
                 <Accessibility className="h-5 w-5 text-black shrink-0" />
@@ -480,196 +476,185 @@ export default function PCDCondutores({ user }: Props) {
               </button>
             </div>
 
+            {/* Navegação por abas */}
+            <div className="px-6 border-b border-slate-200 bg-slate-50/60 flex items-center gap-1 shrink-0">
+              <button
+                type="button"
+                onClick={() => setActiveTab('dados')}
+                className={`inline-flex items-center gap-2 px-4 py-3 text-sm font-semibold border-b-2 transition-colors whitespace-nowrap ${
+                  activeTab === 'dados'
+                    ? 'border-blue-600 text-blue-700'
+                    : 'border-transparent text-slate-500 hover:text-slate-800'
+                }`}
+              >
+                <UserIcon className="h-4 w-4 shrink-0" />
+                Dados do Condutor
+              </button>
+              <button
+                type="button"
+                onClick={() => setActiveTab('veiculo')}
+                className={`inline-flex items-center gap-2 px-4 py-3 text-sm font-semibold border-b-2 transition-colors whitespace-nowrap ${
+                  activeTab === 'veiculo'
+                    ? 'border-blue-600 text-blue-700'
+                    : 'border-transparent text-slate-500 hover:text-slate-800'
+                }`}
+              >
+                <Car className="h-4 w-4 shrink-0" />
+                Categoria e Veículo
+              </button>
+            </div>
+
             <form onSubmit={handleSave} className="flex flex-col min-h-0 flex-1">
-              <div className="p-6 space-y-4 overflow-y-auto text-sm">
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                  <div className="sm:col-span-2">
-                    <label className="block text-xs font-semibold text-slate-600 mb-1">
-                      Nome completo <span className="text-red-500">*</span>
-                    </label>
-                    <input
-                      value={form.studentName}
-                      onChange={(e) => setForm((f) => ({ ...f, studentName: e.target.value }))}
-                      className="w-full px-3 py-2 border border-slate-200 rounded-lg focus:border-blue-500 focus:ring-2 focus:ring-blue-500/15 outline-none uppercase"
-                      required
-                    />
-                  </div>
-
-                  <div>
-                    <label className="block text-xs font-semibold text-slate-600 mb-1">
-                      Nome social
-                    </label>
-                    <input
-                      value={form.socialName}
-                      onChange={(e) => setForm((f) => ({ ...f, socialName: e.target.value }))}
-                      className="w-full px-3 py-2 border border-slate-200 rounded-lg focus:border-blue-500 focus:ring-2 focus:ring-blue-500/15 outline-none uppercase"
-                    />
-                  </div>
-
-                  <div>
-                    <label className="block text-xs font-semibold text-slate-600 mb-1">
-                      CPF
-                    </label>
-                    <input
-                      value={form.cpf}
-                      onChange={(e) => setForm((f) => ({ ...f, cpf: formatCpf(e.target.value) }))}
-                      placeholder="000.000.000-00"
-                      className="w-full px-3 py-2 border border-slate-200 rounded-lg font-mono tabular-nums focus:border-blue-500 focus:ring-2 focus:ring-blue-500/15 outline-none"
-                    />
-                  </div>
-
-                  <div>
-                    <label className="block text-xs font-semibold text-slate-600 mb-1">
-                      Telefone
-                    </label>
-                    <input
-                      value={form.phone}
-                      onChange={(e) => setForm((f) => ({ ...f, phone: e.target.value }))}
-                      className="w-full px-3 py-2 border border-slate-200 rounded-lg tabular-nums focus:border-blue-500 focus:ring-2 focus:ring-blue-500/15 outline-none"
-                    />
-                  </div>
-
-                  <div>
-                    <label className="block text-xs font-semibold text-slate-600 mb-1">
-                      E-mail
-                    </label>
-                    <input
-                      type="email"
-                      value={form.email}
-                      onChange={(e) => setForm((f) => ({ ...f, email: e.target.value }))}
-                      className="w-full px-3 py-2 border border-slate-200 rounded-lg focus:border-blue-500 focus:ring-2 focus:ring-blue-500/15 outline-none"
-                    />
-                  </div>
-
-                  <div>
-                    <label className="block text-xs font-semibold text-slate-600 mb-1">
-                      Cidade
-                    </label>
-                    {cities.length > 0 ? (
+              <div className="p-6 space-y-4 overflow-y-auto text-sm flex-1">
+                {activeTab === 'dados' && (
+                  <>
+                    {/* 1. Status */}
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-600 mb-1">
+                        Status
+                      </label>
                       <select
-                        value={form.city}
-                        onChange={(e) => setForm((f) => ({ ...f, city: e.target.value }))}
-                        className="w-full px-3 py-2 border border-slate-200 rounded-lg bg-white focus:border-blue-500 focus:ring-2 focus:ring-blue-500/15 outline-none"
+                        value={form.status}
+                        onChange={(e) => setForm((f) => ({ ...f, status: e.target.value as ExamStatus }))}
+                        className="w-full px-3 py-2.5 border border-slate-200 rounded-lg bg-white focus:border-blue-500 focus:ring-2 focus:ring-blue-500/15 outline-none"
                       >
-                        <option value="">Selecione...</option>
-                        {cities.map((c) => (
-                          <option key={c.id} value={c.name}>
-                            {c.name}
+                        {Object.entries(STATUS_LABELS).map(([value, info]) => (
+                          <option key={value} value={value}>
+                            {info.label}
                           </option>
                         ))}
                       </select>
-                    ) : (
+                    </div>
+
+                    {/* 2. CPF */}
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-600 mb-1">
+                        CPF
+                      </label>
                       <input
-                        value={form.city}
-                        onChange={(e) => setForm((f) => ({ ...f, city: e.target.value }))}
-                        className="w-full px-3 py-2 border border-slate-200 rounded-lg focus:border-blue-500 focus:ring-2 focus:ring-blue-500/15 outline-none"
+                        value={form.cpf}
+                        onChange={(e) => setForm((f) => ({ ...f, cpf: formatCpf(e.target.value) }))}
+                        placeholder="000.000.000-00"
+                        className="w-full px-3 py-2.5 border border-slate-200 rounded-lg font-mono tabular-nums focus:border-blue-500 focus:ring-2 focus:ring-blue-500/15 outline-none"
                       />
-                    )}
-                  </div>
+                    </div>
 
-                  <div>
-                    <label className="block text-xs font-semibold text-slate-600 mb-1">
-                      Categoria pretendida
-                    </label>
-                    <select
-                      value={form.intendedCategory}
-                      onChange={(e) => setForm((f) => ({ ...f, intendedCategory: e.target.value }))}
-                      className="w-full px-3 py-2 border border-slate-200 rounded-lg bg-white focus:border-blue-500 focus:ring-2 focus:ring-blue-500/15 outline-none"
-                    >
-                      <option value="A">A</option>
-                      <option value="B">B</option>
-                      <option value="AB">AB</option>
-                      <option value="C">C</option>
-                      <option value="D">D</option>
-                      <option value="E">E</option>
-                    </select>
-                  </div>
+                    {/* 3. Nome completo */}
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-600 mb-1">
+                        Nome completo <span className="text-red-500">*</span>
+                      </label>
+                      <input
+                        value={form.studentName}
+                        onChange={(e) => setForm((f) => ({ ...f, studentName: e.target.value }))}
+                        className="w-full px-3 py-2.5 border border-slate-200 rounded-lg focus:border-blue-500 focus:ring-2 focus:ring-blue-500/15 outline-none uppercase"
+                        required
+                      />
+                    </div>
 
-                  <div>
-                    <label className="block text-xs font-semibold text-slate-600 mb-1">
-                      Tipo de deficiência
-                    </label>
-                    <input
-                      value={form.disabilityType}
-                      onChange={(e) => setForm((f) => ({ ...f, disabilityType: e.target.value }))}
-                      className="w-full px-3 py-2 border border-slate-200 rounded-lg focus:border-blue-500 focus:ring-2 focus:ring-blue-500/15 outline-none"
-                    />
-                  </div>
+                    {/* 4. Telefone */}
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-600 mb-1">
+                        Telefone
+                      </label>
+                      <input
+                        value={form.phone}
+                        onChange={(e) => setForm((f) => ({ ...f, phone: formatPhone(e.target.value) }))}
+                        placeholder="(00) 00000-0000"
+                        className="w-full px-3 py-2.5 border border-slate-200 rounded-lg tabular-nums focus:border-blue-500 focus:ring-2 focus:ring-blue-500/15 outline-none"
+                      />
+                    </div>
 
-                  <div>
-                    <label className="block text-xs font-semibold text-slate-600 mb-1">
-                      Restrição da CNH
-                    </label>
-                    <input
-                      value={form.cnhRestriction}
-                      onChange={(e) => setForm((f) => ({ ...f, cnhRestriction: e.target.value }))}
-                      placeholder="Ex.: A, C, D"
-                      className="w-full px-3 py-2 border border-slate-200 rounded-lg uppercase focus:border-blue-500 focus:ring-2 focus:ring-blue-500/15 outline-none"
-                    />
-                  </div>
+                    {/* 5. Cidade */}
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-600 mb-1">
+                        Cidade
+                      </label>
+                      {cities.length > 0 ? (
+                        <select
+                          value={form.city}
+                          onChange={(e) => setForm((f) => ({ ...f, city: e.target.value }))}
+                          className="w-full px-3 py-2.5 border border-slate-200 rounded-lg bg-white focus:border-blue-500 focus:ring-2 focus:ring-blue-500/15 outline-none"
+                        >
+                          <option value="">Selecione...</option>
+                          {cities.map((c) => (
+                            <option key={c.id} value={c.name}>
+                              {c.name}
+                            </option>
+                          ))}
+                        </select>
+                      ) : (
+                        <input
+                          value={form.city}
+                          onChange={(e) => setForm((f) => ({ ...f, city: e.target.value }))}
+                          className="w-full px-3 py-2.5 border border-slate-200 rounded-lg focus:border-blue-500 focus:ring-2 focus:ring-blue-500/15 outline-none"
+                        />
+                      )}
+                    </div>
+                  </>
+                )}
 
-                  <div>
-                    <label className="block text-xs font-semibold text-slate-600 mb-1">
-                      Instrutor
-                    </label>
-                    <input
-                      value={form.instructor}
-                      onChange={(e) => setForm((f) => ({ ...f, instructor: e.target.value }))}
-                      className="w-full px-3 py-2 border border-slate-200 rounded-lg uppercase focus:border-blue-500 focus:ring-2 focus:ring-blue-500/15 outline-none"
-                    />
-                  </div>
+                {activeTab === 'veiculo' && (
+                  <>
+                    {/* 6. Categoria */}
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-600 mb-1">
+                        Categoria
+                      </label>
+                      <select
+                        value={form.intendedCategory}
+                        onChange={(e) => setForm((f) => ({ ...f, intendedCategory: e.target.value }))}
+                        className="w-full px-3 py-2.5 border border-slate-200 rounded-lg bg-white focus:border-blue-500 focus:ring-2 focus:ring-blue-500/15 outline-none"
+                      >
+                        <option value="A">A</option>
+                        <option value="B">B</option>
+                        <option value="AB">AB</option>
+                        <option value="C">C</option>
+                        <option value="D">D</option>
+                        <option value="E">E</option>
+                      </select>
+                    </div>
 
-                  <div>
-                    <label className="block text-xs font-semibold text-slate-600 mb-1">
-                      Placa do veículo
-                    </label>
-                    <input
-                      value={form.vehiclePlate}
-                      onChange={(e) => setForm((f) => ({ ...f, vehiclePlate: e.target.value }))}
-                      className="w-full px-3 py-2 border border-slate-200 rounded-lg uppercase font-mono focus:border-blue-500 focus:ring-2 focus:ring-blue-500/15 outline-none"
-                    />
-                  </div>
+                    {/* 7. Restrição da CNH */}
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-600 mb-1">
+                        Restrição da CNH
+                      </label>
+                      <input
+                        value={form.cnhRestriction}
+                        onChange={(e) => setForm((f) => ({ ...f, cnhRestriction: e.target.value }))}
+                        placeholder="Ex.: A, C, D"
+                        className="w-full px-3 py-2.5 border border-slate-200 rounded-lg uppercase focus:border-blue-500 focus:ring-2 focus:ring-blue-500/15 outline-none"
+                      />
+                    </div>
 
-                  <div className="sm:col-span-2">
-                    <label className="block text-xs font-semibold text-slate-600 mb-1">
-                      Necessidades especiais / adaptações
-                    </label>
-                    <input
-                      value={form.specialNeeds}
-                      onChange={(e) => setForm((f) => ({ ...f, specialNeeds: e.target.value }))}
-                      className="w-full px-3 py-2 border border-slate-200 rounded-lg focus:border-blue-500 focus:ring-2 focus:ring-blue-500/15 outline-none"
-                    />
-                  </div>
+                    {/* 8. Placa do veículo */}
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-600 mb-1">
+                        Placa do veículo
+                      </label>
+                      <input
+                        value={form.vehiclePlate}
+                        onChange={(e) => setForm((f) => ({ ...f, vehiclePlate: e.target.value }))}
+                        placeholder="ABC1D23"
+                        className="w-full px-3 py-2.5 border border-slate-200 rounded-lg uppercase font-mono focus:border-blue-500 focus:ring-2 focus:ring-blue-500/15 outline-none"
+                      />
+                    </div>
 
-                  <div>
-                    <label className="block text-xs font-semibold text-slate-600 mb-1">
-                      Status
-                    </label>
-                    <select
-                      value={form.status}
-                      onChange={(e) => setForm((f) => ({ ...f, status: e.target.value as ExamStatus }))}
-                      className="w-full px-3 py-2 border border-slate-200 rounded-lg bg-white focus:border-blue-500 focus:ring-2 focus:ring-blue-500/15 outline-none"
-                    >
-                      {Object.entries(STATUS_LABELS).map(([value, info]) => (
-                        <option key={value} value={value}>
-                          {info.label}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-
-                  <div className="sm:col-span-2">
-                    <label className="block text-xs font-semibold text-slate-600 mb-1">
-                      Observações
-                    </label>
-                    <textarea
-                      value={form.observation}
-                      onChange={(e) => setForm((f) => ({ ...f, observation: e.target.value }))}
-                      rows={3}
-                      className="w-full px-3 py-2 border border-slate-200 rounded-lg focus:border-blue-500 focus:ring-2 focus:ring-blue-500/15 outline-none resize-none"
-                    />
-                  </div>
-                </div>
+                    {/* 9. Observações */}
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-600 mb-1">
+                        Observações
+                      </label>
+                      <textarea
+                        value={form.observation}
+                        onChange={(e) => setForm((f) => ({ ...f, observation: e.target.value }))}
+                        rows={4}
+                        className="w-full px-3 py-2.5 border border-slate-200 rounded-lg focus:border-blue-500 focus:ring-2 focus:ring-blue-500/15 outline-none resize-none"
+                      />
+                    </div>
+                  </>
+                )}
 
                 {formError && (
                   <div className="px-4 py-2.5 rounded-lg bg-red-50 border border-red-200 text-red-700 text-xs font-medium">
@@ -678,22 +663,45 @@ export default function PCDCondutores({ user }: Props) {
                 )}
               </div>
 
-              <div className="px-6 py-4 bg-slate-50/70 border-t border-slate-200 flex items-center justify-end gap-3 shrink-0">
-                <button
-                  type="button"
-                  onClick={closeModal}
-                  className="px-4 py-2 rounded-lg bg-white border border-slate-300 text-slate-700 text-sm font-semibold hover:bg-slate-50 transition-colors"
-                >
-                  Cancelar
-                </button>
-                <button
-                  type="submit"
-                  disabled={saving}
-                  className="px-5 py-2 rounded-lg bg-blue-600 text-white text-sm font-semibold hover:bg-blue-700 transition-colors inline-flex items-center gap-2 disabled:opacity-60"
-                >
-                  {saving && <Loader2 className="h-4 w-4 animate-spin" />}
-                  {editingRecord ? 'Salvar alterações' : 'Cadastrar condutor'}
-                </button>
+              <div className="px-6 py-4 bg-slate-50/70 border-t border-slate-200 flex items-center justify-between gap-3 shrink-0">
+                <div className="flex items-center gap-2">
+                  {activeTab === 'veiculo' && (
+                    <button
+                      type="button"
+                      onClick={() => setActiveTab('dados')}
+                      className="px-3.5 py-2 rounded-lg text-xs font-semibold text-slate-600 hover:text-slate-900 hover:bg-slate-200/70 transition-colors"
+                    >
+                      Voltar
+                    </button>
+                  )}
+                </div>
+                <div className="flex items-center gap-2.5">
+                  <button
+                    type="button"
+                    onClick={closeModal}
+                    className="px-4 py-2 rounded-lg bg-white border border-slate-300 text-slate-700 text-sm font-semibold hover:bg-slate-50 transition-colors"
+                  >
+                    Cancelar
+                  </button>
+                  {activeTab === 'dados' ? (
+                    <button
+                      type="button"
+                      onClick={() => setActiveTab('veiculo')}
+                      className="px-5 py-2 rounded-lg bg-blue-600 text-white text-sm font-semibold hover:bg-blue-700 transition-colors"
+                    >
+                      Próximo
+                    </button>
+                  ) : (
+                    <button
+                      type="submit"
+                      disabled={saving}
+                      className="px-5 py-2 rounded-lg bg-blue-600 text-white text-sm font-semibold hover:bg-blue-700 transition-colors inline-flex items-center gap-2 disabled:opacity-60"
+                    >
+                      {saving && <Loader2 className="h-4 w-4 animate-spin" />}
+                      {editingRecord ? 'Salvar alterações' : 'Cadastrar condutor'}
+                    </button>
+                  )}
+                </div>
               </div>
             </form>
           </div>
@@ -725,7 +733,7 @@ export default function PCDCondutores({ user }: Props) {
             <div className="p-6 text-sm text-slate-600">
               Tem certeza que deseja excluir{' '}
               <strong className="text-slate-900 uppercase">
-                {deleteTarget.socialName || deleteTarget.studentName}
+                {deleteTarget.studentName}
               </strong>
               ? Esta ação não pode ser desfeita.
             </div>
