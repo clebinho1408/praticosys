@@ -3,6 +3,8 @@ import {
   Accessibility,
   AlertTriangle,
   Car,
+  ChevronDown,
+  ChevronUp,
   Edit2,
   Loader2,
   Plus,
@@ -42,7 +44,7 @@ interface CondutorFormState {
 }
 
 const EMPTY_FORM: CondutorFormState = {
-  status: ExamStatus.IN_ANALYSIS,
+  status: ExamStatus.WAITING_SCHEDULING,
   cpf: '',
   studentName: '',
   phone: '',
@@ -53,15 +55,65 @@ const EMPTY_FORM: CondutorFormState = {
   observation: '',
 };
 
-const STATUS_LABELS: Record<ExamStatus, { label: string; textClass: string }> = {
-  [ExamStatus.IN_ANALYSIS]: { label: 'Em análise', textClass: 'text-amber-700' },
-  [ExamStatus.WAITING_SCHEDULING]: { label: 'Aguardando agendamento', textClass: 'text-blue-700' },
-  [ExamStatus.SCHEDULED]: { label: 'Agendado', textClass: 'text-indigo-700' },
-  [ExamStatus.WAITING_RESULT]: { label: 'Aguardando resultado', textClass: 'text-slate-700' },
-  [ExamStatus.RETEST]: { label: 'Reteste', textClass: 'text-orange-700' },
-  [ExamStatus.DONE]: { label: 'Realizado', textClass: 'text-green-700' },
-  [ExamStatus.CANCELLED]: { label: 'Cancelado', textClass: 'text-red-700' },
-};
+interface PcdStatusConfig {
+  status: ExamStatus;
+  label: string;
+  cardBorder: string;
+  headerBg: string;
+  headerText: string;
+  countText: string;
+}
+
+const PCD_STATUS_LIST: PcdStatusConfig[] = [
+  {
+    status: ExamStatus.IN_ANALYSIS,
+    label: 'Aguardando Recurso',
+    cardBorder: 'border-amber-200',
+    headerBg: 'bg-amber-50 hover:bg-amber-100/70',
+    headerText: 'text-amber-900',
+    countText: 'text-amber-700',
+  },
+  {
+    status: ExamStatus.WAITING_SCHEDULING,
+    label: 'Aguardando agendamento',
+    cardBorder: 'border-blue-200',
+    headerBg: 'bg-blue-50 hover:bg-blue-100/70',
+    headerText: 'text-blue-900',
+    countText: 'text-blue-700',
+  },
+  {
+    status: ExamStatus.SCHEDULED,
+    label: 'Agendado',
+    cardBorder: 'border-indigo-200',
+    headerBg: 'bg-indigo-50 hover:bg-indigo-100/70',
+    headerText: 'text-indigo-900',
+    countText: 'text-indigo-700',
+  },
+  {
+    status: ExamStatus.WAITING_RESULT,
+    label: 'Aguardando resultado',
+    cardBorder: 'border-purple-200',
+    headerBg: 'bg-purple-50 hover:bg-purple-100/70',
+    headerText: 'text-purple-900',
+    countText: 'text-purple-700',
+  },
+  {
+    status: ExamStatus.DONE,
+    label: 'Realizado',
+    cardBorder: 'border-green-200',
+    headerBg: 'bg-green-50 hover:bg-green-100/70',
+    headerText: 'text-green-900',
+    countText: 'text-green-700',
+  },
+  {
+    status: ExamStatus.CANCELLED,
+    label: 'Cancelado',
+    cardBorder: 'border-red-200',
+    headerBg: 'bg-red-50 hover:bg-red-100/70',
+    headerText: 'text-red-900',
+    countText: 'text-red-700',
+  },
+];
 
 const formatCpf = (value: string): string => {
   const digits = value.replace(/\D/g, '').slice(0, 11);
@@ -105,6 +157,9 @@ export default function PCDCondutores({ user }: Props) {
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState<string>('ALL');
 
+  // Todos os cards iniciam fechados; usuário clica para abrir/fechar cada status.
+  const [expandedCards, setExpandedCards] = useState<Partial<Record<ExamStatus, boolean>>>({});
+
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [activeTab, setActiveTab] = useState<ModalTab>('dados');
   const [editingRecord, setEditingRecord] = useState<ExamRequest | null>(null);
@@ -145,18 +200,17 @@ export default function PCDCondutores({ user }: Props) {
     void fetchData();
   }, [fetchData]);
 
+  const toggleCard = (status: ExamStatus) => {
+    setExpandedCards((prev) => ({ ...prev, [status]: !prev[status] }));
+  };
+
   const filteredCondutores = useMemo(() => {
     const term = search.trim().toLowerCase();
     const digits = search.replace(/\D/g, '');
     return condutores.filter((c) => {
       if (statusFilter !== 'ALL' && c.status !== statusFilter) return false;
       if (!term) return true;
-      const haystack = [
-        c.studentName,
-        c.city,
-        c.cnhRestriction,
-        c.vehiclePlate,
-      ]
+      const haystack = [c.studentName, c.city, c.cnhRestriction, c.vehiclePlate]
         .filter(Boolean)
         .join(' ')
         .toLowerCase();
@@ -169,6 +223,24 @@ export default function PCDCondutores({ user }: Props) {
     });
   }, [condutores, search, statusFilter]);
 
+  const groupedByStatus = useMemo(() => {
+    const groups = new Map<ExamStatus, ExamRequest[]>();
+    for (const cfg of PCD_STATUS_LIST) groups.set(cfg.status, []);
+    for (const item of filteredCondutores) {
+      const target = groups.has(item.status) ? item.status : ExamStatus.WAITING_SCHEDULING;
+      groups.get(target)!.push(item);
+    }
+    return groups;
+  }, [filteredCondutores]);
+
+  const visibleStatuses = useMemo(
+    () =>
+      statusFilter === 'ALL'
+        ? PCD_STATUS_LIST
+        : PCD_STATUS_LIST.filter((cfg) => cfg.status === statusFilter),
+    [statusFilter],
+  );
+
   const counts = useMemo(() => {
     const total = condutores.length;
     const active = condutores.filter(
@@ -180,16 +252,19 @@ export default function PCDCondutores({ user }: Props) {
 
   const openCreateModal = () => {
     setEditingRecord(null);
-    setForm(EMPTY_FORM);
+    setForm({ ...EMPTY_FORM, status: ExamStatus.WAITING_SCHEDULING });
     setActiveTab('dados');
     setFormError(null);
     setIsModalOpen(true);
   };
 
   const openEditModal = (record: ExamRequest) => {
+    const validStatus = PCD_STATUS_LIST.some((cfg) => cfg.status === record.status)
+      ? record.status
+      : ExamStatus.WAITING_SCHEDULING;
     setEditingRecord(record);
     setForm({
-      status: record.status || ExamStatus.IN_ANALYSIS,
+      status: validStatus,
       cpf: formatCpf(record.cpf || ''),
       studentName: record.studentName || '',
       phone: record.phone ? formatPhone(record.phone) : '',
@@ -232,7 +307,7 @@ export default function PCDCondutores({ user }: Props) {
     setFormError(null);
 
     const payload: Partial<ExamRequest> = {
-      status: form.status,
+      status: editingRecord ? form.status : ExamStatus.WAITING_SCHEDULING,
       cpf: cleanCpf ? formatCpf(cleanCpf) : undefined,
       studentName: cleanName,
       phone: form.phone.trim() || undefined,
@@ -327,12 +402,12 @@ export default function PCDCondutores({ user }: Props) {
         <select
           value={statusFilter}
           onChange={(e) => setStatusFilter(e.target.value)}
-          className="px-3.5 py-2.5 bg-white border border-slate-200 rounded-lg text-sm text-slate-700 focus:border-blue-500 focus:ring-2 focus:ring-blue-500/15 outline-none transition-colors sm:w-56"
+          className="px-3.5 py-2.5 bg-white border border-slate-200 rounded-lg text-sm text-slate-700 focus:border-blue-500 focus:ring-2 focus:ring-blue-500/15 outline-none transition-colors sm:w-60"
         >
           <option value="ALL">Todos os status</option>
-          {Object.entries(STATUS_LABELS).map(([value, info]) => (
-            <option key={value} value={value}>
-              {info.label}
+          {PCD_STATUS_LIST.map((cfg) => (
+            <option key={cfg.status} value={cfg.status}>
+              {cfg.label}
             </option>
           ))}
         </select>
@@ -344,112 +419,129 @@ export default function PCDCondutores({ user }: Props) {
         </div>
       )}
 
-      {/* Tabela principal */}
-      <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
-        {loading ? (
-          <div className="py-16 flex items-center justify-center gap-2 text-sm text-slate-500">
-            <Loader2 className="h-4 w-4 animate-spin" /> Carregando condutores...
-          </div>
-        ) : filteredCondutores.length === 0 ? (
-          <div className="py-16 px-6 text-center space-y-3">
-            <p className="text-sm font-medium text-slate-700">
-              {condutores.length === 0
-                ? 'Nenhum condutor cadastrado no módulo Exame Prático PCD.'
-                : 'Nenhum condutor encontrado para os filtros atuais.'}
-            </p>
-            {condutores.length === 0 && canEdit && (
-              <button
-                onClick={openCreateModal}
-                className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-blue-600 text-white text-xs font-semibold hover:bg-blue-700 transition-colors"
-              >
-                <Plus className="h-3.5 w-3.5" /> Cadastrar primeiro condutor
-              </button>
-            )}
-          </div>
-        ) : (
-          <div className="overflow-x-auto">
-            <table className="w-full text-left border-collapse">
-              <thead>
-                <tr className="border-b border-slate-200 bg-slate-50/70 text-xs font-semibold text-slate-500">
-                  <th className="px-5 py-3">Status</th>
-                  <th className="px-5 py-3">CPF</th>
-                  <th className="px-5 py-3">Nome completo</th>
-                  <th className="px-5 py-3">Telefone</th>
-                  <th className="px-5 py-3">Cidade</th>
-                  <th className="px-5 py-3">Categoria</th>
-                  <th className="px-5 py-3">Restrição CNH</th>
-                  <th className="px-5 py-3">Placa</th>
-                  <th className="px-5 py-3">Cadastro</th>
-                  <th className="px-5 py-3 text-right">Ações</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100 text-sm">
-                {filteredCondutores.map((item) => {
-                  const statusMeta = STATUS_LABELS[item.status] || {
-                    label: item.status || '-',
-                    textClass: 'text-slate-600',
-                  };
-                  return (
-                    <tr key={item.id} className="hover:bg-slate-50/70 transition-colors">
-                      <td className={`px-5 py-3.5 text-xs font-semibold whitespace-nowrap ${statusMeta.textClass}`}>
-                        {statusMeta.label}
-                      </td>
-                      <td className="px-5 py-3.5 font-mono tabular-nums text-xs text-slate-700 whitespace-nowrap">
-                        {item.cpf ? formatCpf(item.cpf) : '-'}
-                      </td>
-                      <td className="px-5 py-3.5 font-semibold text-slate-900 uppercase">
-                        {item.studentName || '-'}
-                      </td>
-                      <td className="px-5 py-3.5 text-xs text-slate-600 tabular-nums whitespace-nowrap">
-                        {item.phone || '-'}
-                      </td>
-                      <td className="px-5 py-3.5 text-slate-700 whitespace-nowrap">
-                        {item.city || '-'}
-                      </td>
-                      <td className="px-5 py-3.5 font-semibold text-slate-800 whitespace-nowrap">
-                        {item.intendedCategory || '-'}
-                      </td>
-                      <td className="px-5 py-3.5 text-xs text-slate-600 whitespace-nowrap">
-                        {item.cnhRestriction || '-'}
-                      </td>
-                      <td className="px-5 py-3.5 font-mono text-xs text-slate-700 uppercase whitespace-nowrap">
-                        {item.vehiclePlate || '-'}
-                      </td>
-                      <td className="px-5 py-3.5 text-xs text-slate-500 tabular-nums whitespace-nowrap">
-                        {formatDateShort(item.createdAt)}
-                      </td>
-                      <td className="px-5 py-3.5 text-right whitespace-nowrap">
-                        <div className="inline-flex items-center gap-1">
-                          {canEdit && (
-                            <button
-                              onClick={() => openEditModal(item)}
-                              className="p-2 rounded-lg text-slate-500 hover:text-blue-600 hover:bg-blue-50 transition-colors"
-                              title="Editar condutor"
-                            >
-                              <Edit2 className="h-4 w-4" />
-                            </button>
-                          )}
-                          {canDelete && (
-                            <button
-                              onClick={() => setDeleteTarget(item)}
-                              className="p-2 rounded-lg text-slate-500 hover:text-red-600 hover:bg-red-50 transition-colors"
-                              title="Excluir condutor"
-                            >
-                              <Trash2 className="h-4 w-4" />
-                            </button>
-                          )}
-                        </div>
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
-        )}
-      </div>
+      {/* Cards coloridos por status (todos sempre fechados ao carregar) */}
+      {loading ? (
+        <div className="bg-white border border-slate-200 rounded-xl py-16 flex items-center justify-center gap-2 text-sm text-slate-500">
+          <Loader2 className="h-4 w-4 animate-spin" /> Carregando condutores...
+        </div>
+      ) : (
+        <div className="space-y-3">
+          {visibleStatuses.map((cfg) => {
+            const items = groupedByStatus.get(cfg.status) || [];
+            const isOpen = Boolean(expandedCards[cfg.status]);
 
-      {/* Modal Novo / Editar Condutor (somente os 9 campos solicitados, separados em abas) */}
+            return (
+              <section
+                key={cfg.status}
+                className={`bg-white border ${cfg.cardBorder} rounded-xl overflow-hidden transition-colors`}
+              >
+                <button
+                  type="button"
+                  onClick={() => toggleCard(cfg.status)}
+                  aria-expanded={isOpen}
+                  className={`w-full px-5 py-4 flex items-center justify-between gap-4 text-left transition-colors ${cfg.headerBg} ${
+                    isOpen ? `border-b ${cfg.cardBorder}` : ''
+                  }`}
+                >
+                  <div className="flex items-center gap-3 min-w-0">
+                    <h2 className={`text-sm font-bold tracking-tight truncate ${cfg.headerText}`}>
+                      {cfg.label}
+                    </h2>
+                    <span className={`text-xs font-semibold tabular-nums whitespace-nowrap ${cfg.countText}`}>
+                      {items.length} condutor{items.length === 1 ? '' : 'es'}
+                    </span>
+                  </div>
+                  {isOpen ? (
+                    <ChevronUp className={`h-5 w-5 shrink-0 ${cfg.countText}`} />
+                  ) : (
+                    <ChevronDown className={`h-5 w-5 shrink-0 ${cfg.countText}`} />
+                  )}
+                </button>
+
+                {isOpen && (
+                  items.length === 0 ? (
+                    <div className="px-5 py-8 text-center text-sm text-slate-500">
+                      Nenhum condutor neste status.
+                    </div>
+                  ) : (
+                    <div className="overflow-x-auto">
+                      <table className="w-full text-left border-collapse">
+                        <thead>
+                          <tr className="border-b border-slate-200 bg-slate-50/60 text-xs font-semibold text-slate-500">
+                            <th className="px-5 py-3">CPF</th>
+                            <th className="px-5 py-3">Nome completo</th>
+                            <th className="px-5 py-3">Telefone</th>
+                            <th className="px-5 py-3">Cidade</th>
+                            <th className="px-5 py-3">Categoria</th>
+                            <th className="px-5 py-3">Restrição CNH</th>
+                            <th className="px-5 py-3">Placa</th>
+                            <th className="px-5 py-3">Cadastro</th>
+                            <th className="px-5 py-3 text-right">Ações</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-100 text-sm">
+                          {items.map((item) => (
+                            <tr key={item.id} className="hover:bg-slate-50/70 transition-colors">
+                              <td className="px-5 py-3.5 font-mono tabular-nums text-xs text-slate-700 whitespace-nowrap">
+                                {item.cpf ? formatCpf(item.cpf) : '-'}
+                              </td>
+                              <td className="px-5 py-3.5 font-semibold text-slate-900 uppercase">
+                                {item.studentName || '-'}
+                              </td>
+                              <td className="px-5 py-3.5 text-xs text-slate-600 tabular-nums whitespace-nowrap">
+                                {item.phone || '-'}
+                              </td>
+                              <td className="px-5 py-3.5 text-slate-700 whitespace-nowrap">
+                                {item.city || '-'}
+                              </td>
+                              <td className="px-5 py-3.5 font-semibold text-slate-800 whitespace-nowrap">
+                                {item.intendedCategory || '-'}
+                              </td>
+                              <td className="px-5 py-3.5 text-xs text-slate-600 whitespace-nowrap">
+                                {item.cnhRestriction || '-'}
+                              </td>
+                              <td className="px-5 py-3.5 font-mono text-xs text-slate-700 uppercase whitespace-nowrap">
+                                {item.vehiclePlate || '-'}
+                              </td>
+                              <td className="px-5 py-3.5 text-xs text-slate-500 tabular-nums whitespace-nowrap">
+                                {formatDateShort(item.createdAt)}
+                              </td>
+                              <td className="px-5 py-3.5 text-right whitespace-nowrap">
+                                <div className="inline-flex items-center gap-1">
+                                  {canEdit && (
+                                    <button
+                                      onClick={() => openEditModal(item)}
+                                      className="p-2 rounded-lg text-slate-500 hover:text-blue-600 hover:bg-blue-50 transition-colors"
+                                      title="Editar condutor"
+                                    >
+                                      <Edit2 className="h-4 w-4" />
+                                    </button>
+                                  )}
+                                  {canDelete && (
+                                    <button
+                                      onClick={() => setDeleteTarget(item)}
+                                      className="p-2 rounded-lg text-slate-500 hover:text-red-600 hover:bg-red-50 transition-colors"
+                                      title="Excluir condutor"
+                                    >
+                                      <Trash2 className="h-4 w-4" />
+                                    </button>
+                                  )}
+                                </div>
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  )
+                )}
+              </section>
+            );
+          })}
+        </div>
+      )}
+
+      {/* Modal Novo / Editar Condutor (no cadastro, Status fica oculto e salva como Aguardando agendamento) */}
       {isModalOpen && (
         <div
           className="fixed inset-0 bg-slate-900/50 backdrop-blur-[1px] z-[80] flex items-center justify-center p-4"
@@ -508,23 +600,25 @@ export default function PCDCondutores({ user }: Props) {
               <div className="p-6 space-y-4 overflow-y-auto text-sm flex-1">
                 {activeTab === 'dados' && (
                   <>
-                    {/* 1. Status */}
-                    <div>
-                      <label className="block text-xs font-semibold text-slate-600 mb-1">
-                        Status
-                      </label>
-                      <select
-                        value={form.status}
-                        onChange={(e) => setForm((f) => ({ ...f, status: e.target.value as ExamStatus }))}
-                        className="w-full px-3 py-2.5 border border-slate-200 rounded-lg bg-white focus:border-blue-500 focus:ring-2 focus:ring-blue-500/15 outline-none"
-                      >
-                        {Object.entries(STATUS_LABELS).map(([value, info]) => (
-                          <option key={value} value={value}>
-                            {info.label}
-                          </option>
-                        ))}
-                      </select>
-                    </div>
+                    {/* 1. Status (oculto no cadastro; visível apenas ao editar) */}
+                    {editingRecord && (
+                      <div>
+                        <label className="block text-xs font-semibold text-slate-600 mb-1">
+                          Status
+                        </label>
+                        <select
+                          value={form.status}
+                          onChange={(e) => setForm((f) => ({ ...f, status: e.target.value as ExamStatus }))}
+                          className="w-full px-3 py-2.5 border border-slate-200 rounded-lg bg-white focus:border-blue-500 focus:ring-2 focus:ring-blue-500/15 outline-none"
+                        >
+                          {PCD_STATUS_LIST.map((cfg) => (
+                            <option key={cfg.status} value={cfg.status}>
+                              {cfg.label}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    )}
 
                     {/* 2. CPF */}
                     <div>
