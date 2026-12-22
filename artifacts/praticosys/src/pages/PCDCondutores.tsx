@@ -2,12 +2,16 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Accessibility,
   AlertTriangle,
+  Ban,
+  Calendar,
   Car,
   ChevronDown,
   ChevronUp,
   Edit2,
   Loader2,
+  MapPin,
   Plus,
+  Scale,
   Search,
   Trash2,
   User as UserIcon,
@@ -199,6 +203,19 @@ export default function PCDCondutores({ user }: Props) {
   const [deleteTarget, setDeleteTarget] = useState<ExamRequest | null>(null);
   const [deleting, setDeleting] = useState(false);
 
+  const [scheduleTarget, setScheduleTarget] = useState<ExamRequest | null>(null);
+  const [scheduleDate, setScheduleDate] = useState('');
+  const [scheduleTime, setScheduleTime] = useState('');
+  const [scheduleLocation, setScheduleLocation] = useState('');
+  const [scheduling, setScheduling] = useState(false);
+  const [scheduleError, setScheduleError] = useState<string | null>(null);
+
+  const [moveTarget, setMoveTarget] = useState<{
+    record: ExamRequest;
+    status: ExamStatus.IN_ANALYSIS | ExamStatus.CANCELLED;
+  } | null>(null);
+  const [moving, setMoving] = useState(false);
+
   const canDelete = user.role === UserRole.ADMIN;
   const canEdit =
     user.role === UserRole.ADMIN ||
@@ -246,6 +263,80 @@ export default function PCDCondutores({ user }: Props) {
 
   const toggleCard = (status: PcdStatus) => {
     setExpandedCards((prev) => ({ ...prev, [status]: !prev[status] }));
+  };
+
+  const openScheduleModal = (record: ExamRequest) => {
+    setScheduleTarget(record);
+    setScheduleDate(record.scheduledDate || '');
+    setScheduleTime(record.scheduledTime || '');
+    setScheduleLocation(record.address || settings?.pcdDefaultExamAddress || '');
+    setScheduleError(null);
+  };
+
+  const closeScheduleModal = () => {
+    if (scheduling) return;
+    setScheduleTarget(null);
+    setScheduleError(null);
+  };
+
+  const handleConfirmSchedule = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!scheduleTarget || scheduling) return;
+
+    const cleanDate = scheduleDate.trim();
+    const cleanTime = scheduleTime.trim();
+    const cleanLocation = scheduleLocation.trim();
+
+    if (!cleanDate) {
+      setScheduleError('Informe a data do exame.');
+      return;
+    }
+    if (!cleanTime) {
+      setScheduleError('Informe a hora do exame.');
+      return;
+    }
+    if (!cleanLocation) {
+      setScheduleError('Informe o local padrão do exame.');
+      return;
+    }
+
+    setScheduling(true);
+    setScheduleError(null);
+    try {
+      await api.updateRequest(scheduleTarget.id, {
+        scheduledDate: cleanDate,
+        scheduledTime: cleanTime,
+        address: cleanLocation,
+        status: 'WAITING_CONFIRMATION' as ExamStatus,
+        examType: ExamType.PCD,
+        modulo: 'PCD',
+      });
+      setScheduleTarget(null);
+      await fetchData();
+    } catch (err: any) {
+      setScheduleError(err?.message || 'Não foi possível agendar o condutor.');
+    } finally {
+      setScheduling(false);
+    }
+  };
+
+  const handleConfirmMoveStatus = async () => {
+    if (!moveTarget || moving) return;
+    setMoving(true);
+    try {
+      await api.updateRequest(moveTarget.record.id, {
+        status: moveTarget.status,
+        examType: ExamType.PCD,
+        modulo: 'PCD',
+      });
+      setMoveTarget(null);
+      await fetchData();
+    } catch (err: any) {
+      setLoadError(err?.message || 'Não foi possível alterar o status do condutor.');
+      setMoveTarget(null);
+    } finally {
+      setMoving(false);
+    }
   };
 
   const filteredCondutores = useMemo(() => {
@@ -542,85 +633,197 @@ export default function PCDCondutores({ user }: Props) {
                     <div className="overflow-x-auto">
                       <table className="w-full text-left border-collapse">
                         <thead>
-                          <tr className="border-b border-slate-200 bg-slate-50/60 text-xs font-semibold text-slate-500">
-                            <th className="px-5 py-3">CPF</th>
-                            <th className="px-5 py-3">Nome completo</th>
-                            <th className="px-5 py-3">Telefone</th>
-                            <th className="px-5 py-3">Cidade</th>
-                            <th className="px-5 py-3">Categoria</th>
-                            <th className="px-5 py-3">Restrição CNH</th>
-                            <th className="px-5 py-3">Placa</th>
-                            <th className="px-5 py-3">Cadastro</th>
-                            <th className="px-5 py-3 text-right">Ações</th>
-                          </tr>
+                          {cfg.status === ExamStatus.WAITING_SCHEDULING ? (
+                            <tr className="border-b border-slate-200 bg-slate-50/60 text-xs font-semibold text-slate-500">
+                              <th className="px-5 py-3">Cadastro</th>
+                              <th className="px-5 py-3">CPF</th>
+                              <th className="px-5 py-3">Nome completo</th>
+                              <th className="px-5 py-3">Cidade</th>
+                              <th className="px-5 py-3">Categoria</th>
+                              <th className="px-5 py-3">Restrição CNH</th>
+                              <th className="px-5 py-3 text-right">Ações</th>
+                            </tr>
+                          ) : (
+                            <tr className="border-b border-slate-200 bg-slate-50/60 text-xs font-semibold text-slate-500">
+                              <th className="px-5 py-3">CPF</th>
+                              <th className="px-5 py-3">Nome completo</th>
+                              <th className="px-5 py-3">Telefone</th>
+                              <th className="px-5 py-3">Cidade</th>
+                              <th className="px-5 py-3">Categoria</th>
+                              <th className="px-5 py-3">Restrição CNH</th>
+                              <th className="px-5 py-3">Placa</th>
+                              <th className="px-5 py-3">Cadastro</th>
+                              <th className="px-5 py-3 text-right">Ações</th>
+                            </tr>
+                          )}
                         </thead>
                         <tbody className="divide-y divide-slate-100 text-sm">
-                          {items.map((item) => (
-                            <tr key={item.id} className="hover:bg-slate-50/70 transition-colors">
-                              <td className="px-5 py-3.5 font-mono tabular-nums text-xs text-slate-700 whitespace-nowrap">
-                                {item.cpf ? formatCpf(item.cpf) : '-'}
-                              </td>
-                              <td className="px-5 py-3.5 font-semibold text-slate-900 uppercase">
-                                {item.studentName || '-'}
-                              </td>
-                              <td className="px-5 py-3.5 text-xs text-slate-600 tabular-nums whitespace-nowrap">
-                                {item.phone || '-'}
-                              </td>
-                              <td className="px-5 py-3.5 text-slate-700 whitespace-nowrap">
-                                {item.city || '-'}
-                              </td>
-                              <td className="px-5 py-3.5 font-semibold text-slate-800 whitespace-nowrap">
-                                {item.intendedCategory || '-'}
-                              </td>
-                              <td className="px-5 py-3.5 text-xs whitespace-nowrap">
-                                {item.cnhRestriction ? (
-                                  <button
-                                    type="button"
-                                    onClick={() =>
-                                      setRestrictionModalData({
-                                        isOpen: true,
-                                        restrictions: formatCnhRestriction(item.cnhRestriction || ''),
-                                      })
-                                    }
-                                    className="font-bold text-orange-600 hover:text-orange-800 hover:underline"
-                                    title={`Restrições: ${item.cnhRestriction}`}
-                                  >
-                                    {formatCnhRestriction(item.cnhRestriction)}
-                                  </button>
-                                ) : (
-                                  <span className="text-slate-400">-</span>
-                                )}
-                              </td>
-                              <td className="px-5 py-3.5 font-mono text-xs text-slate-700 uppercase whitespace-nowrap">
-                                {item.vehiclePlate || '-'}
-                              </td>
-                              <td className="px-5 py-3.5 text-xs text-slate-500 tabular-nums whitespace-nowrap">
-                                {formatDateShort(item.createdAt)}
-                              </td>
-                              <td className="px-5 py-3.5 text-right whitespace-nowrap">
-                                <div className="inline-flex items-center gap-1">
-                                  {canEdit && (
+                          {items.map((item) =>
+                            cfg.status === ExamStatus.WAITING_SCHEDULING ? (
+                              <tr key={item.id} className="hover:bg-slate-50/70 transition-colors">
+                                <td className="px-5 py-3.5 text-xs text-slate-500 tabular-nums whitespace-nowrap">
+                                  {formatDateShort(item.createdAt)}
+                                </td>
+                                <td className="px-5 py-3.5 font-mono tabular-nums text-xs text-slate-700 whitespace-nowrap">
+                                  {item.cpf ? formatCpf(item.cpf) : '-'}
+                                </td>
+                                <td className="px-5 py-3.5 font-semibold text-slate-900 uppercase">
+                                  {item.studentName || '-'}
+                                </td>
+                                <td className="px-5 py-3.5 text-slate-700 whitespace-nowrap">
+                                  {item.city || '-'}
+                                </td>
+                                <td className="px-5 py-3.5 font-semibold text-slate-800 whitespace-nowrap">
+                                  {item.intendedCategory || '-'}
+                                </td>
+                                <td className="px-5 py-3.5 text-xs whitespace-nowrap">
+                                  {item.cnhRestriction ? (
                                     <button
-                                      onClick={() => openEditModal(item)}
-                                      className="p-2 rounded-lg text-slate-500 hover:text-blue-600 hover:bg-blue-50 transition-colors"
-                                      title="Editar condutor"
+                                      type="button"
+                                      onClick={() =>
+                                        setRestrictionModalData({
+                                          isOpen: true,
+                                          restrictions: formatCnhRestriction(item.cnhRestriction || ''),
+                                        })
+                                      }
+                                      className="font-bold text-orange-600 hover:text-orange-800 hover:underline"
+                                      title={`Restrições: ${item.cnhRestriction}`}
                                     >
-                                      <Edit2 className="h-4 w-4" />
+                                      {formatCnhRestriction(item.cnhRestriction)}
                                     </button>
+                                  ) : (
+                                    <span className="text-slate-400">-</span>
                                   )}
-                                  {canDelete && (
+                                </td>
+                                <td className="px-5 py-3.5 text-right whitespace-nowrap">
+                                  <div className="inline-flex items-center gap-1.5">
+                                    {canEdit && (
+                                      <>
+                                        <button
+                                          type="button"
+                                          onClick={() =>
+                                            setMoveTarget({
+                                              record: item,
+                                              status: ExamStatus.IN_ANALYSIS,
+                                            })
+                                          }
+                                          className="p-2 rounded-lg text-amber-600 hover:text-amber-800 hover:bg-amber-50 transition-colors"
+                                          title="Mover para Aguardando Recurso"
+                                        >
+                                          <Scale className="h-4 w-4" />
+                                        </button>
+                                        <button
+                                          type="button"
+                                          onClick={() =>
+                                            setMoveTarget({
+                                              record: item,
+                                              status: ExamStatus.CANCELLED,
+                                            })
+                                          }
+                                          className="p-2 rounded-lg text-red-600 hover:text-red-800 hover:bg-red-50 transition-colors"
+                                          title="Mover para Cancelado"
+                                        >
+                                          <Ban className="h-4 w-4" />
+                                        </button>
+                                        <button
+                                          type="button"
+                                          onClick={() => openScheduleModal(item)}
+                                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-blue-600 text-white text-xs font-semibold hover:bg-blue-700 transition-colors"
+                                          title="Agendar teste PCD"
+                                        >
+                                          <Calendar className="h-3.5 w-3.5" />
+                                          Agendar
+                                        </button>
+                                        <button
+                                          type="button"
+                                          onClick={() => openEditModal(item)}
+                                          className="p-2 rounded-lg text-slate-500 hover:text-blue-600 hover:bg-blue-50 transition-colors"
+                                          title="Editar condutor"
+                                        >
+                                          <Edit2 className="h-4 w-4" />
+                                        </button>
+                                      </>
+                                    )}
+                                    {canDelete && (
+                                      <button
+                                        type="button"
+                                        onClick={() => setDeleteTarget(item)}
+                                        className="p-2 rounded-lg text-slate-500 hover:text-red-600 hover:bg-red-50 transition-colors"
+                                        title="Excluir condutor"
+                                      >
+                                        <Trash2 className="h-4 w-4" />
+                                      </button>
+                                    )}
+                                  </div>
+                                </td>
+                              </tr>
+                            ) : (
+                              <tr key={item.id} className="hover:bg-slate-50/70 transition-colors">
+                                <td className="px-5 py-3.5 font-mono tabular-nums text-xs text-slate-700 whitespace-nowrap">
+                                  {item.cpf ? formatCpf(item.cpf) : '-'}
+                                </td>
+                                <td className="px-5 py-3.5 font-semibold text-slate-900 uppercase">
+                                  {item.studentName || '-'}
+                                </td>
+                                <td className="px-5 py-3.5 text-xs text-slate-600 tabular-nums whitespace-nowrap">
+                                  {item.phone || '-'}
+                                </td>
+                                <td className="px-5 py-3.5 text-slate-700 whitespace-nowrap">
+                                  {item.city || '-'}
+                                </td>
+                                <td className="px-5 py-3.5 font-semibold text-slate-800 whitespace-nowrap">
+                                  {item.intendedCategory || '-'}
+                                </td>
+                                <td className="px-5 py-3.5 text-xs whitespace-nowrap">
+                                  {item.cnhRestriction ? (
                                     <button
-                                      onClick={() => setDeleteTarget(item)}
-                                      className="p-2 rounded-lg text-slate-500 hover:text-red-600 hover:bg-red-50 transition-colors"
-                                      title="Excluir condutor"
+                                      type="button"
+                                      onClick={() =>
+                                        setRestrictionModalData({
+                                          isOpen: true,
+                                          restrictions: formatCnhRestriction(item.cnhRestriction || ''),
+                                        })
+                                      }
+                                      className="font-bold text-orange-600 hover:text-orange-800 hover:underline"
+                                      title={`Restrições: ${item.cnhRestriction}`}
                                     >
-                                      <Trash2 className="h-4 w-4" />
+                                      {formatCnhRestriction(item.cnhRestriction)}
                                     </button>
+                                  ) : (
+                                    <span className="text-slate-400">-</span>
                                   )}
-                                </div>
-                              </td>
-                            </tr>
-                          ))}
+                                </td>
+                                <td className="px-5 py-3.5 font-mono text-xs text-slate-700 uppercase whitespace-nowrap">
+                                  {item.vehiclePlate || '-'}
+                                </td>
+                                <td className="px-5 py-3.5 text-xs text-slate-500 tabular-nums whitespace-nowrap">
+                                  {formatDateShort(item.createdAt)}
+                                </td>
+                                <td className="px-5 py-3.5 text-right whitespace-nowrap">
+                                  <div className="inline-flex items-center gap-1">
+                                    {canEdit && (
+                                      <button
+                                        onClick={() => openEditModal(item)}
+                                        className="p-2 rounded-lg text-slate-500 hover:text-blue-600 hover:bg-blue-50 transition-colors"
+                                        title="Editar condutor"
+                                      >
+                                        <Edit2 className="h-4 w-4" />
+                                      </button>
+                                    )}
+                                    {canDelete && (
+                                      <button
+                                        onClick={() => setDeleteTarget(item)}
+                                        className="p-2 rounded-lg text-slate-500 hover:text-red-600 hover:bg-red-50 transition-colors"
+                                        title="Excluir condutor"
+                                      >
+                                        <Trash2 className="h-4 w-4" />
+                                      </button>
+                                    )}
+                                  </div>
+                                </td>
+                              </tr>
+                            ),
+                          )}
                         </tbody>
                       </table>
                     </div>
@@ -1052,6 +1255,227 @@ export default function PCDCondutores({ user }: Props) {
                 className="py-2 px-6 bg-yellow-500 hover:bg-yellow-600 rounded-lg text-white text-sm font-bold transition-colors"
               >
                 Fechar
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Modal Agendar Teste PCD (move o condutor para Aguardando confirmação) */}
+      {scheduleTarget && (
+        <div
+          className="fixed inset-0 bg-slate-900/55 backdrop-blur-[1px] z-[90] flex items-center justify-center p-4"
+          onClick={closeScheduleModal}
+        >
+          <div
+            className="bg-white rounded-xl shadow-2xl border border-slate-200 w-full max-w-lg overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="px-6 py-4 bg-blue-50 border-b border-blue-200 text-black flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <Calendar className="h-5 w-5 text-black shrink-0" />
+                <h3 className="text-lg font-bold text-black">Agendar teste PCD</h3>
+              </div>
+              <button
+                type="button"
+                onClick={closeScheduleModal}
+                className="p-1.5 -mr-1.5 rounded-lg text-black/70 hover:text-black hover:bg-blue-100 transition-colors"
+                title="Fechar"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+
+            <form onSubmit={handleConfirmSchedule} noValidate>
+              <div className="p-6 space-y-5 text-sm">
+                {/* Resumo do condutor */}
+                <div className="rounded-lg border border-slate-200 bg-slate-50/70 p-4 space-y-2.5">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                      <span className="block text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+                        CPF
+                      </span>
+                      <span className="font-mono tabular-nums text-slate-900 font-semibold">
+                        {scheduleTarget.cpf ? formatCpf(scheduleTarget.cpf) : '-'}
+                      </span>
+                    </div>
+                    <div>
+                      <span className="block text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+                        Categoria
+                      </span>
+                      <span className="text-slate-900 font-bold">
+                        {scheduleTarget.intendedCategory || '-'}
+                      </span>
+                    </div>
+                  </div>
+                  <div>
+                    <span className="block text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+                      Nome completo
+                    </span>
+                    <span className="text-slate-900 font-bold uppercase">
+                      {scheduleTarget.studentName || '-'}
+                    </span>
+                  </div>
+                  <div>
+                    <span className="block text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+                      Restrição CNH
+                    </span>
+                    <span className="text-orange-700 font-bold">
+                      {scheduleTarget.cnhRestriction
+                        ? formatCnhRestriction(scheduleTarget.cnhRestriction)
+                        : '-'}
+                    </span>
+                  </div>
+                </div>
+
+                {/* Campos de agendamento */}
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-600 mb-1">
+                      Data <span className="text-red-500">*</span>
+                    </label>
+                    <input
+                      type="date"
+                      value={scheduleDate}
+                      onChange={(e) => setScheduleDate(e.target.value)}
+                      className="w-full px-3 py-2.5 border border-slate-200 rounded-lg bg-white focus:border-blue-500 focus:ring-2 focus:ring-blue-500/15 outline-none tabular-nums"
+                      required
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-600 mb-1">
+                      Hora <span className="text-red-500">*</span>
+                    </label>
+                    <input
+                      type="time"
+                      value={scheduleTime}
+                      onChange={(e) => setScheduleTime(e.target.value)}
+                      className="w-full px-3 py-2.5 border border-slate-200 rounded-lg bg-white focus:border-blue-500 focus:ring-2 focus:ring-blue-500/15 outline-none tabular-nums"
+                      required
+                    />
+                  </div>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-slate-600 mb-1 flex items-center gap-1.5">
+                    <MapPin className="h-3.5 w-3.5 text-slate-500" />
+                    Local Padrão <span className="text-red-500">*</span>
+                  </label>
+                  <input
+                    type="text"
+                    value={scheduleLocation}
+                    onChange={(e) => setScheduleLocation(e.target.value)}
+                    placeholder="Configure em Configurações > EXAME DIREÇÃO PCD"
+                    className="w-full px-3 py-2.5 border border-slate-200 rounded-lg bg-white focus:border-blue-500 focus:ring-2 focus:ring-blue-500/15 outline-none"
+                    required
+                  />
+                </div>
+
+                {scheduleError && (
+                  <div className="px-4 py-2.5 rounded-lg bg-red-50 border border-red-200 text-red-700 text-xs font-medium">
+                    {scheduleError}
+                  </div>
+                )}
+              </div>
+
+              <div className="px-6 py-4 bg-slate-50/70 border-t border-slate-200 flex items-center justify-end gap-2.5">
+                <button
+                  type="button"
+                  onClick={closeScheduleModal}
+                  disabled={scheduling}
+                  className="px-4 py-2 rounded-lg bg-white border border-slate-300 text-slate-700 text-sm font-semibold hover:bg-slate-50 transition-colors"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="submit"
+                  disabled={scheduling}
+                  className="px-5 py-2 rounded-lg bg-blue-600 text-white text-sm font-semibold hover:bg-blue-700 transition-colors inline-flex items-center gap-2 disabled:opacity-60"
+                >
+                  {scheduling && <Loader2 className="h-4 w-4 animate-spin" />}
+                  Confirmar agendamento
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Modal de confirmação para mover para Aguardando Recurso ou Cancelado */}
+      {moveTarget && (
+        <div
+          className="fixed inset-0 bg-slate-900/55 backdrop-blur-[1px] z-[90] flex items-center justify-center p-4"
+          onClick={() => !moving && setMoveTarget(null)}
+        >
+          <div
+            className="bg-white rounded-xl shadow-2xl border border-slate-200 w-full max-w-sm overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div
+              className={`px-6 py-4 border-b text-black flex items-center justify-between ${
+                moveTarget.status === ExamStatus.IN_ANALYSIS
+                  ? 'bg-amber-50 border-amber-200'
+                  : 'bg-red-50 border-red-200'
+              }`}
+            >
+              <div className="flex items-center gap-2">
+                {moveTarget.status === ExamStatus.IN_ANALYSIS ? (
+                  <Scale className="h-4 w-4 text-black shrink-0" />
+                ) : (
+                  <Ban className="h-4 w-4 text-black shrink-0" />
+                )}
+                <h4 className="text-base font-bold text-black">
+                  {moveTarget.status === ExamStatus.IN_ANALYSIS
+                    ? 'Mover para Aguardando Recurso'
+                    : 'Cancelar condutor'}
+                </h4>
+              </div>
+              <button
+                type="button"
+                onClick={() => !moving && setMoveTarget(null)}
+                className={`p-1.5 -mr-1.5 rounded-lg text-black/70 hover:text-black transition-colors ${
+                  moveTarget.status === ExamStatus.IN_ANALYSIS
+                    ? 'hover:bg-amber-100'
+                    : 'hover:bg-red-100'
+                }`}
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <div className="p-6 text-sm text-slate-600">
+              Deseja mover{' '}
+              <strong className="text-slate-900 uppercase">
+                {moveTarget.record.studentName}
+              </strong>{' '}
+              para{' '}
+              <strong className="text-slate-900">
+                {moveTarget.status === ExamStatus.IN_ANALYSIS
+                  ? 'Aguardando Recurso'
+                  : 'Cancelado'}
+              </strong>
+              ?
+            </div>
+            <div className="px-6 py-4 bg-slate-50/70 border-t border-slate-200 flex items-center gap-3">
+              <button
+                type="button"
+                onClick={() => setMoveTarget(null)}
+                disabled={moving}
+                className="flex-1 py-2 px-4 bg-white border border-slate-300 text-slate-700 text-sm font-semibold rounded-lg hover:bg-slate-50 transition-colors"
+              >
+                Voltar
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleConfirmMoveStatus()}
+                disabled={moving}
+                className={`flex-1 py-2 px-4 text-white text-sm font-semibold rounded-lg transition-colors inline-flex items-center justify-center gap-2 disabled:opacity-60 ${
+                  moveTarget.status === ExamStatus.IN_ANALYSIS
+                    ? 'bg-amber-600 hover:bg-amber-700'
+                    : 'bg-red-600 hover:bg-red-700'
+                }`}
+              >
+                {moving && <Loader2 className="h-4 w-4 animate-spin" />}
+                Confirmar
               </button>
             </div>
           </div>

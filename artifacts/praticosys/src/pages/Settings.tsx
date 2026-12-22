@@ -640,7 +640,7 @@ const Settings: React.FC<{ user: User }> = ({ user }) => {
         <div className="flex border-b border-gray-100 bg-gray-50 flex-wrap">
            <button type="button" onClick={() => setActiveTab('GENERAL')} className={`flex items-center gap-2 px-6 py-4 text-sm font-bold transition-colors ${activeTab === 'GENERAL' ? 'bg-white border-t-2 border-blue-600 text-blue-600' : 'text-gray-500 hover:text-gray-700 hover:bg-gray-100'}`}><Layout className="h-4 w-4" /> GERAL</button>
            <button type="button" onClick={() => setActiveTab('CNH_BRASIL')} className={`flex items-center gap-2 px-6 py-4 text-sm font-bold transition-colors ${activeTab === 'CNH_BRASIL' ? 'bg-white border-t-2 border-blue-600 text-blue-600' : 'text-gray-500 hover:text-gray-700 hover:bg-gray-100'}`}><Layout className="h-4 w-4" /> CNH DO BRASIL</button>
-           <button type="button" onClick={() => setActiveTab('PROVA_PRATICA_CFC')} className={`flex items-center gap-2 px-6 py-4 text-sm font-bold transition-colors ${activeTab === 'PROVA_PRATICA_CFC' ? 'bg-white border-t-2 border-blue-600 text-blue-600' : 'text-gray-500 hover:text-gray-700 hover:bg-gray-100'}`}><Layout className="h-4 w-4" /> PROVA PRÁTICA CFC</button>
+           <button type="button" onClick={() => setActiveTab('PROVA_PRATICA_CFC')} className={`flex items-center gap-2 px-6 py-4 text-sm font-bold transition-colors ${activeTab === 'PROVA_PRATICA_CFC' ? 'bg-white border-t-2 border-blue-600 text-blue-600' : 'text-gray-500 hover:text-gray-700 hover:bg-gray-100'}`}><Layout className="h-4 w-4" /> EXAME DIREÇÃO PCD</button>
            {isAdmin && <button type="button" onClick={() => setActiveTab('BACKUPS')} className={`flex items-center gap-2 px-6 py-4 text-sm font-bold transition-colors ${activeTab === 'BACKUPS' ? 'bg-white border-t-2 border-blue-600 text-blue-600' : 'text-gray-500 hover:text-gray-700 hover:bg-gray-100'}`}><Save className="h-4 w-4" /> BACKUPS</button>}
            <button type="button" onClick={() => setActiveTab('RISK_AREA')} className={`flex items-center gap-2 px-6 py-4 text-sm font-bold transition-colors ${activeTab === 'RISK_AREA' ? 'bg-white border-t-2 border-red-600 text-red-600' : 'text-gray-500 hover:text-gray-700 hover:bg-gray-100'}`}><AlertOctagon className="h-4 w-4" /> ÁREA DE RISCO</button>
         </div>
@@ -1422,6 +1422,35 @@ const Settings: React.FC<{ user: User }> = ({ user }) => {
                                         className="mt-1 block w-full rounded-md border p-2 bg-white text-gray-900 font-bold" 
                                     />
                                     <p className="text-[10px] text-gray-500 mt-1 uppercase">Este nome será exibido nos agendamentos e mensagens automáticas.</p>
+                                </div>
+
+                                <div className="pt-4 border-t border-gray-200 space-y-4">
+                                    <h3 className="text-sm font-bold text-slate-800 uppercase tracking-wider flex items-center gap-2">
+                                        <MapPin className="h-4 w-4 text-blue-600" /> Local Padrão — Exame Direção PCD
+                                    </h3>
+                                    <div>
+                                        <label className="block text-sm font-medium text-gray-700">Endereço do Local Padrão</label>
+                                        <input
+                                            type="text"
+                                            name="pcdDefaultExamAddress"
+                                            value={settings.pcdDefaultExamAddress || ''}
+                                            onChange={handleChange}
+                                            placeholder="Ex: Av. Principal, 123 - Centro"
+                                            className="mt-1 block w-full rounded-md border p-2 bg-white text-gray-900"
+                                        />
+                                        <p className="text-[10px] text-gray-500 mt-1 uppercase">Usado como Local Padrão ao agendar condutores no módulo Exame Prático PCD.</p>
+                                    </div>
+                                    <div>
+                                        <label className="block text-sm font-medium text-gray-700">Link do Google Maps (Local Padrão)</label>
+                                        <input
+                                            type="url"
+                                            name="pcdDefaultExamAddressLink"
+                                            value={settings.pcdDefaultExamAddressLink || ''}
+                                            onChange={handleChange}
+                                            placeholder="https://maps.google.com/..."
+                                            className="mt-1 block w-full rounded-md border p-2 bg-white text-gray-900"
+                                        />
+                                    </div>
                                 </div>
                             </div>
 
