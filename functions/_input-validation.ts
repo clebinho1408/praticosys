@@ -39,7 +39,7 @@ function isSafeHttpUrl(val: unknown): boolean {
   return /^https?:\/\//i.test(trimmed);
 }
 
-const requestStatuses = ['IN_ANALYSIS', 'WAITING_SCHEDULING', 'SCHEDULED', 'WAITING_RESULT', 'RETEST', 'DONE', 'CANCELLED'] as const;
+const requestStatuses = ['IN_ANALYSIS', 'WAITING_SCHEDULING', 'WAITING_CONFIRMATION', 'SCHEDULED', 'WAITING_RESULT', 'RETEST', 'DONE', 'CANCELLED'] as const;
 const userRoles = ['ADMIN', 'SUPERVISOR', 'OPERATOR', 'CONSULTANT', 'SCHOOL', 'EXAMINER', 'INSTRUCTOR'] as const;
 const scheduleStatuses = ['OPEN', 'CLOSED', 'CONCLUDED', 'CANCELLED'] as const;
 

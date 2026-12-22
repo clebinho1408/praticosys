@@ -34,8 +34,10 @@ interface Props {
 
 type ModalTab = 'dados' | 'veiculo';
 
+type PcdStatus = ExamStatus | 'WAITING_CONFIRMATION';
+
 interface CondutorFormState {
-  status: ExamStatus;
+  status: PcdStatus;
   cpf: string;
   studentName: string;
   phone: string;
@@ -59,7 +61,7 @@ const EMPTY_FORM: CondutorFormState = {
 };
 
 interface PcdStatusConfig {
-  status: ExamStatus;
+  status: PcdStatus;
   label: string;
   cardBorder: string;
   headerBg: string;
@@ -71,52 +73,70 @@ const PCD_STATUS_LIST: PcdStatusConfig[] = [
   {
     status: ExamStatus.IN_ANALYSIS,
     label: 'Aguardando Recurso',
-    cardBorder: 'border-amber-200',
-    headerBg: 'bg-amber-50 hover:bg-amber-100/70',
-    headerText: 'text-amber-900',
-    countText: 'text-amber-700',
+    cardBorder: 'border-amber-300',
+    headerBg: 'bg-amber-100/80 hover:bg-amber-100',
+    headerText: 'text-amber-950',
+    countText: 'text-amber-800',
   },
   {
     status: ExamStatus.WAITING_SCHEDULING,
     label: 'Aguardando agendamento',
-    cardBorder: 'border-blue-200',
-    headerBg: 'bg-blue-50 hover:bg-blue-100/70',
-    headerText: 'text-blue-900',
-    countText: 'text-blue-700',
+    cardBorder: 'border-blue-300',
+    headerBg: 'bg-blue-100/80 hover:bg-blue-100',
+    headerText: 'text-blue-950',
+    countText: 'text-blue-800',
+  },
+  {
+    status: 'WAITING_CONFIRMATION',
+    label: 'Aguardando confirmação',
+    cardBorder: 'border-orange-300',
+    headerBg: 'bg-orange-100/80 hover:bg-orange-100',
+    headerText: 'text-orange-950',
+    countText: 'text-orange-800',
   },
   {
     status: ExamStatus.SCHEDULED,
     label: 'Agendado',
-    cardBorder: 'border-indigo-200',
-    headerBg: 'bg-indigo-50 hover:bg-indigo-100/70',
-    headerText: 'text-indigo-900',
-    countText: 'text-indigo-700',
+    cardBorder: 'border-teal-300',
+    headerBg: 'bg-teal-100/80 hover:bg-teal-100',
+    headerText: 'text-teal-950',
+    countText: 'text-teal-800',
   },
   {
     status: ExamStatus.WAITING_RESULT,
     label: 'Aguardando resultado',
-    cardBorder: 'border-purple-200',
-    headerBg: 'bg-purple-50 hover:bg-purple-100/70',
-    headerText: 'text-purple-900',
-    countText: 'text-purple-700',
+    cardBorder: 'border-purple-300',
+    headerBg: 'bg-purple-100/80 hover:bg-purple-100',
+    headerText: 'text-purple-950',
+    countText: 'text-purple-800',
   },
   {
     status: ExamStatus.DONE,
     label: 'Realizado',
-    cardBorder: 'border-green-200',
-    headerBg: 'bg-green-50 hover:bg-green-100/70',
-    headerText: 'text-green-900',
-    countText: 'text-green-700',
+    cardBorder: 'border-green-300',
+    headerBg: 'bg-green-100/80 hover:bg-green-100',
+    headerText: 'text-green-950',
+    countText: 'text-green-800',
   },
   {
     status: ExamStatus.CANCELLED,
     label: 'Cancelado',
-    cardBorder: 'border-red-200',
-    headerBg: 'bg-red-50 hover:bg-red-100/70',
-    headerText: 'text-red-900',
-    countText: 'text-red-700',
+    cardBorder: 'border-red-300',
+    headerBg: 'bg-red-100/80 hover:bg-red-100',
+    headerText: 'text-red-950',
+    countText: 'text-red-800',
   },
 ];
+
+const formatCnhRestriction = (value: string): string => {
+  const letters = value.replace(/[^a-zA-Z]/g, '').toUpperCase();
+  return letters.split('').join(', ');
+};
+
+const parseRestrictionLetters = (value: string): string[] => {
+  const letters = value.replace(/[^a-zA-Z]/g, '').toUpperCase().split('');
+  return Array.from(new Set(letters));
+};
 
 const formatCpf = (value: string): string => {
   const digits = value.replace(/\D/g, '').slice(0, 11);
@@ -162,7 +182,7 @@ export default function PCDCondutores({ user }: Props) {
   const [statusFilter, setStatusFilter] = useState<string>('ALL');
 
   // Todos os cards iniciam fechados; usuário clica para abrir/fechar cada status.
-  const [expandedCards, setExpandedCards] = useState<Partial<Record<ExamStatus, boolean>>>({});
+  const [expandedCards, setExpandedCards] = useState<Partial<Record<PcdStatus, boolean>>>({});
 
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [activeTab, setActiveTab] = useState<ModalTab>('dados');
@@ -170,6 +190,11 @@ export default function PCDCondutores({ user }: Props) {
   const [form, setForm] = useState<CondutorFormState>(EMPTY_FORM);
   const [saving, setSaving] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
+
+  const [restrictionModalData, setRestrictionModalData] = useState<{
+    isOpen: boolean;
+    restrictions: string;
+  }>({ isOpen: false, restrictions: '' });
 
   const [deleteTarget, setDeleteTarget] = useState<ExamRequest | null>(null);
   const [deleting, setDeleting] = useState(false);
@@ -219,7 +244,7 @@ export default function PCDCondutores({ user }: Props) {
     void fetchData();
   }, [fetchData]);
 
-  const toggleCard = (status: ExamStatus) => {
+  const toggleCard = (status: PcdStatus) => {
     setExpandedCards((prev) => ({ ...prev, [status]: !prev[status] }));
   };
 
@@ -227,7 +252,7 @@ export default function PCDCondutores({ user }: Props) {
     const term = search.trim().toLowerCase();
     const digits = search.replace(/\D/g, '');
     return condutores.filter((c) => {
-      if (statusFilter !== 'ALL' && c.status !== statusFilter) return false;
+      if (statusFilter !== 'ALL' && (c.status as PcdStatus) !== statusFilter) return false;
       if (!term) return true;
       const haystack = [c.studentName, c.city, c.cnhRestriction, c.vehiclePlate]
         .filter(Boolean)
@@ -243,10 +268,11 @@ export default function PCDCondutores({ user }: Props) {
   }, [condutores, search, statusFilter]);
 
   const groupedByStatus = useMemo(() => {
-    const groups = new Map<ExamStatus, ExamRequest[]>();
+    const groups = new Map<PcdStatus, ExamRequest[]>();
     for (const cfg of PCD_STATUS_LIST) groups.set(cfg.status, []);
     for (const item of filteredCondutores) {
-      const target = groups.has(item.status) ? item.status : ExamStatus.WAITING_SCHEDULING;
+      const status = item.status as PcdStatus;
+      const target: PcdStatus = groups.has(status) ? status : ExamStatus.WAITING_SCHEDULING;
       groups.get(target)!.push(item);
     }
     return groups;
@@ -278,8 +304,8 @@ export default function PCDCondutores({ user }: Props) {
   };
 
   const openEditModal = (record: ExamRequest) => {
-    const validStatus = PCD_STATUS_LIST.some((cfg) => cfg.status === record.status)
-      ? record.status
+    const validStatus: PcdStatus = PCD_STATUS_LIST.some((cfg) => cfg.status === (record.status as PcdStatus))
+      ? (record.status as PcdStatus)
       : ExamStatus.WAITING_SCHEDULING;
     setEditingRecord(record);
     setForm({
@@ -289,7 +315,7 @@ export default function PCDCondutores({ user }: Props) {
       phone: record.phone ? formatPhone(record.phone) : '',
       city: record.city || '',
       intendedCategory: record.intendedCategory || 'B',
-      cnhRestriction: record.cnhRestriction || '',
+      cnhRestriction: record.cnhRestriction ? formatCnhRestriction(record.cnhRestriction) : '',
       vehiclePlate: record.vehiclePlate || '',
       observation: record.observation || '',
     });
@@ -314,7 +340,7 @@ export default function PCDCondutores({ user }: Props) {
     const phoneDigits = form.phone.replace(/\D/g, '');
     const cleanCity = form.city.trim();
     const cleanCategory = form.intendedCategory.trim();
-    const cleanRestriction = form.cnhRestriction.trim().toUpperCase();
+    const cleanRestriction = formatCnhRestriction(form.cnhRestriction);
     const cleanPlate = form.vehiclePlate.trim().toUpperCase();
 
     if (cleanCpfValue.length !== 11 || !isValidCpf(cleanCpfValue)) {
@@ -351,24 +377,19 @@ export default function PCDCondutores({ user }: Props) {
       setFormError('Informe a restrição da CNH.');
       return;
     }
-    if (!cleanPlate) {
-      setActiveTab('veiculo');
-      setFormError('Informe a placa do veículo.');
-      return;
-    }
 
     setSaving(true);
     setFormError(null);
 
     const payload: Partial<ExamRequest> = {
-      status: editingRecord ? form.status : ExamStatus.WAITING_SCHEDULING,
+      status: (editingRecord ? form.status : ExamStatus.WAITING_SCHEDULING) as ExamStatus,
       cpf: cleanCpfValue,
       studentName: cleanName,
       phone: form.phone.trim(),
       city: cleanCity,
       intendedCategory: cleanCategory,
       cnhRestriction: cleanRestriction,
-      vehiclePlate: cleanPlate,
+      vehiclePlate: cleanPlate || undefined,
       observation: form.observation.trim() || undefined,
       examType: ExamType.PCD,
       modulo: 'PCD',
@@ -551,8 +572,24 @@ export default function PCDCondutores({ user }: Props) {
                               <td className="px-5 py-3.5 font-semibold text-slate-800 whitespace-nowrap">
                                 {item.intendedCategory || '-'}
                               </td>
-                              <td className="px-5 py-3.5 text-xs text-slate-600 whitespace-nowrap">
-                                {item.cnhRestriction || '-'}
+                              <td className="px-5 py-3.5 text-xs whitespace-nowrap">
+                                {item.cnhRestriction ? (
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setRestrictionModalData({
+                                        isOpen: true,
+                                        restrictions: formatCnhRestriction(item.cnhRestriction || ''),
+                                      })
+                                    }
+                                    className="font-bold text-orange-600 hover:text-orange-800 hover:underline"
+                                    title={`Restrições: ${item.cnhRestriction}`}
+                                  >
+                                    {formatCnhRestriction(item.cnhRestriction)}
+                                  </button>
+                                ) : (
+                                  <span className="text-slate-400">-</span>
+                                )}
                               </td>
                               <td className="px-5 py-3.5 font-mono text-xs text-slate-700 uppercase whitespace-nowrap">
                                 {item.vehiclePlate || '-'}
@@ -662,7 +699,7 @@ export default function PCDCondutores({ user }: Props) {
                         </label>
                         <select
                           value={form.status}
-                          onChange={(e) => setForm((f) => ({ ...f, status: e.target.value as ExamStatus }))}
+                          onChange={(e) => setForm((f) => ({ ...f, status: e.target.value as PcdStatus }))}
                           className="w-full px-3 py-2.5 border border-slate-200 rounded-lg bg-white focus:border-blue-500 focus:ring-2 focus:ring-blue-500/15 outline-none"
                         >
                           {PCD_STATUS_LIST.map((cfg) => (
@@ -807,24 +844,45 @@ export default function PCDCondutores({ user }: Props) {
                       </label>
                       <input
                         value={form.cnhRestriction}
-                        onChange={(e) => setForm((f) => ({ ...f, cnhRestriction: e.target.value }))}
-                        placeholder="Ex.: A, C, D"
+                        onChange={(e) =>
+                          setForm((f) => ({
+                            ...f,
+                            cnhRestriction: formatCnhRestriction(e.target.value),
+                          }))
+                        }
+                        placeholder="Ex: A, G..."
                         className="w-full px-3 py-2.5 border border-slate-200 rounded-lg uppercase focus:border-blue-500 focus:ring-2 focus:ring-blue-500/15 outline-none"
                         required
                       />
+                      {parseRestrictionLetters(form.cnhRestriction).length > 0 && (
+                        <div className="mt-2 space-y-1.5 bg-amber-50 border border-amber-200 rounded-lg p-3">
+                          {parseRestrictionLetters(form.cnhRestriction).map((letter) => {
+                            const restriction = settings?.restrictions?.find(
+                              (r) => r.code.toUpperCase() === letter,
+                            );
+                            return (
+                              <div key={letter} className="flex gap-2 text-xs">
+                                <span className="font-bold text-amber-900 min-w-[18px]">{letter}:</span>
+                                <span className="text-amber-950">
+                                  {restriction ? restriction.description : 'Significado não cadastrado'}
+                                </span>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
                     </div>
 
                     {/* 8. Placa do veículo */}
                     <div>
                       <label className="block text-xs font-semibold text-slate-600 mb-1">
-                        Placa do veículo <span className="text-red-500">*</span>
+                        Placa do veículo
                       </label>
                       <input
                         value={form.vehiclePlate}
                         onChange={(e) => setForm((f) => ({ ...f, vehiclePlate: e.target.value }))}
                         placeholder="ABC1D23"
                         className="w-full px-3 py-2.5 border border-slate-200 rounded-lg uppercase font-mono focus:border-blue-500 focus:ring-2 focus:ring-blue-500/15 outline-none"
-                        required
                       />
                     </div>
 
@@ -939,6 +997,61 @@ export default function PCDCondutores({ user }: Props) {
               >
                 {deleting && <Loader2 className="h-4 w-4 animate-spin" />}
                 Excluir
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Modal de Restrições CNH (integrado com Configurações > Geral > Restrições) */}
+      {restrictionModalData.isOpen && (
+        <div
+          className="fixed inset-0 bg-slate-900/55 backdrop-blur-[1px] z-[90] flex items-center justify-center p-4"
+          onClick={() => setRestrictionModalData({ isOpen: false, restrictions: '' })}
+        >
+          <div
+            className="bg-white rounded-xl shadow-2xl border border-slate-200 w-full max-w-md overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="px-6 py-4 border-b border-yellow-200 flex justify-between items-center bg-yellow-50">
+              <h3 className="text-lg font-bold text-yellow-800">Restrições CNH</h3>
+              <button
+                type="button"
+                onClick={() => setRestrictionModalData({ isOpen: false, restrictions: '' })}
+                className="p-1 rounded-lg text-yellow-700/70 hover:text-yellow-900 hover:bg-yellow-100 transition-colors"
+                title="Fechar"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+            <div className="p-6 text-slate-700 text-sm">
+              <p className="mb-4">O condutor possui as seguintes restrições médicas registradas:</p>
+              <div className="font-bold text-lg text-center text-yellow-800 bg-yellow-100 py-3 rounded-lg mb-4">
+                {restrictionModalData.restrictions}
+              </div>
+              <div className="space-y-2 bg-slate-50 p-3 rounded-lg border border-slate-200">
+                {parseRestrictionLetters(restrictionModalData.restrictions).map((letter) => {
+                  const restriction = settings?.restrictions?.find(
+                    (r) => r.code.toUpperCase() === letter,
+                  );
+                  return (
+                    <div key={letter} className="flex gap-2 text-sm">
+                      <span className="font-bold text-yellow-800 min-w-[20px]">{letter}:</span>
+                      <span className="text-slate-700">
+                        {restriction ? restriction.description : 'Significado não cadastrado'}
+                      </span>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+            <div className="px-6 py-4 border-t border-slate-200 bg-slate-50/70 flex justify-center">
+              <button
+                type="button"
+                onClick={() => setRestrictionModalData({ isOpen: false, restrictions: '' })}
+                className="py-2 px-6 bg-yellow-500 hover:bg-yellow-600 rounded-lg text-white text-sm font-bold transition-colors"
+              >
+                Fechar
               </button>
             </div>
           </div>
